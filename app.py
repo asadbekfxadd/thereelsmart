@@ -477,7 +477,17 @@ def admin():
     jobs = g.db.scalars(select(Job).order_by(Job.id.desc()).limit(30)).all()
     orders = g.db.scalars(select(Order).where(Order.status != "pending").order_by(Order.id.desc()).limit(30)).all()
     queue = g.db.scalar(select(func.count(Job.id)).where(Job.status == "queued"))
-    return render_template("admin.html", s=stats(g.db), users=users, jobs=jobs, orders=orders, queue=queue, q=q)
+    integrations = {
+        "PostgreSQL": config.DATABASE_URL.startswith("postgresql"),
+        "Хранилище (бакет)": storage.USE_S3,
+        "Распознавание речи (Groq/OpenAI)": bool(config.TRANSCRIBE_API_KEY),
+        "Claude": bool(config.ANTHROPIC_API_KEY),
+        "Payme": payments.payme_enabled(),
+        "Click": payments.click_enabled(),
+        "Instagram": instagram.configured(),
+    }
+    return render_template("admin.html", s=stats(g.db), users=users, jobs=jobs, orders=orders, queue=queue, q=q,
+                           integrations=integrations)
 
 
 @app.post("/admin/users/<int:user_id>")

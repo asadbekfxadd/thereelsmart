@@ -13,6 +13,9 @@
     <div class="stat"><b>{{ s.posts }}</b><span>постов в Instagram</span></div>
   </div>
 
+  <h2>Подключения</h2>
+  <dl class="kv" style="margin-bottom:34px">{% for name, ok in integrations.items() %}<dt>{{ name }}</dt><dd><span class="status {{ 'done' if ok else 'failed' }}">{{ 'подключено' if ok else 'нет' }}</span></dd>{% endfor %}</dl>
+
   <h2>Пользователи</h2>
   <form method="get" style="margin-bottom:14px;max-width:420px"><input type="text" name="q" value="{{ q }}" placeholder="email или имя"></form>
   <table class="jobs" style="margin-bottom:40px">

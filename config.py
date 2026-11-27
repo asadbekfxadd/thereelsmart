@@ -15,6 +15,9 @@ def env(name, default=None):
 # --- Основное ---
 SECRET_KEY = env("SECRET_KEY", "dev-secret-change-me")
 DATABASE_URL = env("DATABASE_URL", "sqlite:///reelsmart.db")
+if env("RAILWAY_ENVIRONMENT") and DATABASE_URL.startswith("sqlite"):
+    # На Railway диск временный: без настоящей базы данные пропадут при перезапуске — лучше упасть сразу.
+    raise RuntimeError("DATABASE_URL не задан: подключите PostgreSQL (${{Postgres.DATABASE_URL}})")
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = "postgresql+psycopg://" + DATABASE_URL[len("postgres://"):]
 elif DATABASE_URL.startswith("postgresql://"):
