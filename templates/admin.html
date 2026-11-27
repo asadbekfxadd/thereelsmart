@@ -16,6 +16,21 @@
   <h2>Подключения</h2>
   <dl class="kv" style="margin-bottom:34px">{% for name, ok in integrations.items() %}<dt>{{ name }}</dt><dd><span class="status {{ 'done' if ok else 'failed' }}">{{ 'подключено' if ok else 'нет' }}</span></dd>{% endfor %}</dl>
 
+  {% if review %}
+  <h2>Ждут подтверждения оплаты</h2>
+  <table class="jobs" style="margin-bottom:40px">
+    <thead><tr><th>#</th><th>Пользователь</th><th>Тариф</th><th>Сумма</th><th>Чек</th><th></th></tr></thead>
+    <tbody>{% for o in review %}
+      <tr><td>{{ o.id }}</td><td>{{ o.user_id }}</td><td>{{ o.plan }}</td><td>{{ money(o.amount) }}</td>
+        <td><a href="{{ url_for('admin_receipt', order_id=o.id) }}" target="_blank" rel="noopener">Открыть чек</a></td>
+        <td>
+          <form method="post" action="{{ url_for('admin_order', order_id=o.id) }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="approve"><button class="btn small">Подтвердить</button></form>
+          <form method="post" action="{{ url_for('admin_order', order_id=o.id) }}" class="inline"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="action" value="reject"><button class="btn danger small">Отклонить</button></form>
+        </td></tr>
+    {% endfor %}</tbody>
+  </table>
+  {% endif %}
+
   <h2>Пользователи</h2>
   <form method="get" style="margin-bottom:14px;max-width:420px"><input type="text" name="q" value="{{ q }}" placeholder="email или имя"></form>
   <table class="jobs" style="margin-bottom:40px">

@@ -4,6 +4,10 @@
   <div class="panel" id="pay" data-url="{{ url_for('pay_status', order_id=order.id) }}" data-status="{{ order.status }}">
     {% if order.status == 'paid' %}
       <h1>✓</h1><p>{{ t('pay_success') }}</p><a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
+    {% elif order.status == 'review' %}
+      <p id="pay-text">{{ t('pay_review') }}</p><a class="btn ghost" href="{{ url_for('dashboard') }}">{{ t('nav_dashboard') }}</a>
+    {% elif order.status == 'cancelled' %}
+      <p>{{ t('pay_rejected') }}</p><a class="btn ghost" href="{{ url_for('pricing') }}">{{ t('back') }}</a>
     {% else %}
       <p id="pay-text">{{ t('pay_pending') }}</p><a class="btn ghost" href="{{ url_for('pricing') }}">{{ t('back') }}</a>
     {% endif %}

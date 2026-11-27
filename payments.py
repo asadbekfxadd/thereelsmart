@@ -45,6 +45,27 @@ def click_url(order: Order, return_url: str) -> str:
         "transaction_param": order.id, "return_url": return_url})
 
 
+def card_enabled():
+    from config import CARD_NUMBER
+    return bool(CARD_NUMBER)
+
+
+def decide_card(s, order_id: int, approve: bool) -> str:
+    """Решение админа по оплате на карту. Возвращает итоговый статус заказа."""
+    order = s.get(Order, order_id)
+    if not order or order.provider != "card":
+        return "not_found"
+    if order.status in ("paid", "cancelled"):
+        return order.status  # уже решено — повторное нажатие ничего не меняет
+    if approve:
+        order.state, order.perform_time = 2, now_ms()
+        mark_paid(s, order)
+    else:
+        order.status, order.state, order.cancel_time = "cancelled", -1, now_ms()
+    s.commit()
+    return order.status
+
+
 def mark_paid(s, order: Order):
     if order.status == "paid":
         return

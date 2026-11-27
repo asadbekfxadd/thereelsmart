@@ -20,7 +20,8 @@ os.environ.update(
     ADMIN_EMAILS="admin@test.uz", BASE_URL="http://localhost:5000",
     PAYME_MERCHANT_ID="m123", PAYME_KEY="paymekey", CLICK_SERVICE_ID="111", CLICK_MERCHANT_ID="222",
     CLICK_SECRET_KEY="clicksecret", IG_APP_ID="igapp", IG_APP_SECRET="igsecret",
-    ANTHROPIC_API_KEY="x", TRANSCRIBE_API_KEY="x")
+    ANTHROPIC_API_KEY="x", TRANSCRIBE_API_KEY="x", CARD_NUMBER="8600 1234 5678 9012", CARD_HOLDER="ASADBEK B.",
+    ADMIN_TG_BOT_TOKEN="123:abc", ADMIN_TG_CHAT_IDS="6250747288")
 
 import psycopg  # noqa: E402
 
@@ -28,6 +29,10 @@ with psycopg.connect("dbname=postgres host=/tmp port=5433 user=postgres", autoco
     c.execute("DROP DATABASE IF EXISTS reelsmart_test")
     c.execute("CREATE DATABASE reelsmart_test")
 
+import notify  # noqa: E402
+
+TG = []
+notify._call = lambda method, files=None, **data: TG.append((method, data, bool(files))) or {"ok": True}
 import app as webapp  # noqa: E402
 import models  # noqa: E402
 import worker  # noqa: E402
@@ -353,6 +358,75 @@ with models.Session() as s:
 check(click_req(1, prepare_id=str(CORDER))["error"] == -4, "Click: повторная оплата → -4")
 check(get(f"/pay/status/{CORDER}").get_json()["status"] == "paid", "статус оплаты для страницы возврата")
 
+# ================= ОПЛАТА НА КАРТУ =================
+with models.Session() as s:
+    BAL2 = s.get(models.User, UID).minutes_left
+check(any(m == "setWebhook" and d["url"].endswith("/tg/webhook") for m, d, _ in TG), "webhook Telegram поставлен при старте")
+body = get("/pricing").get_data(as_text=True)
+check("/pay/start/start/card" in body and "Kartaga o&#39;tkazma" in body, "кнопка «Перевод на карту» в тарифах")
+r = postf("/pay/start/start/card")
+check(r.status_code == 302 and "/pay/card/" in r.headers["Location"], "заказ на карту создан")
+CARD_ORDER = int(r.headers["Location"].rsplit("/", 1)[1])
+body = get(f"/pay/card/{CARD_ORDER}").get_data(as_text=True)
+check("8600 1234 5678 9012" in body and "99 000" in body and "ASADBEK B." in body, "страница оплаты: карта, сумма, владелец")
+import io  # noqa: E402
+r = client.post(f"/pay/card/{CARD_ORDER}/receipt", data={"csrf": csrf(), "receipt": (io.BytesIO(b"x" * 100), "virus.exe")},
+                content_type="multipart/form-data")
+check(r.status_code == 302 and r.headers["Location"].endswith(f"/pay/card/{CARD_ORDER}"), "чек не-картинкой отклонён")
+png = subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=white:size=200x300", "-frames:v", "1",
+                      "-f", "image2pipe", "-vcodec", "png", "-"], capture_output=True).stdout
+TG.clear()
+r = client.post(f"/pay/card/{CARD_ORDER}/receipt", data={"csrf": csrf(), "receipt": (io.BytesIO(png), "chek.png")},
+                content_type="multipart/form-data")
+check(r.status_code == 302 and "/pay/return/" in r.headers["Location"], "чек загружен")
+sent = [x for x in TG if x[0] == "sendPhoto"]
+check(sent and sent[0][1]["chat_id"] == "6250747288" and "approve:" in sent[0][1]["reply_markup"] and sent[0][2]
+      and "99 000" in sent[0][1]["caption"], "чек с кнопками ушёл админу в Telegram")
+check("Tekshiryapmiz" in get(f"/pay/return/{CARD_ORDER}").get_data(as_text=True), "клиент видит «проверяем»")
+with models.Session() as s:
+    o = s.get(models.Order, CARD_ORDER)
+    check(o.status == "review" and os.path.exists(os.path.join(STORE, o.provider_tx_id)), "чек сохранён, заказ на проверке")
+    check(s.get(models.User, UID).minutes_left == BAL2, "до подтверждения минуты не начислены")
+check(get(f"/admin/receipt/{CARD_ORDER}").status_code == 404, "чек не виден обычному пользователю")
+
+
+def tg(data, secret=None, from_id=6250747288):
+    upd = {"update_id": 1, "callback_query": {"id": "cb1", "from": {"id": from_id}, "data": data,
+                                              "message": {"message_id": 9, "chat": {"id": from_id}, "caption": "Чек"}}}
+    return client.post("/tg/webhook", json=upd,
+                       headers={"X-Telegram-Bot-Api-Secret-Token": secret or notify.webhook_secret()})
+
+
+check(tg(f"approve:{CARD_ORDER}", secret="wrong").status_code == 403, "webhook с чужим секретом отклонён")
+tg(f"approve:{CARD_ORDER}", from_id=111)
+with models.Session() as s:
+    check(s.get(models.Order, CARD_ORDER).status == "review", "кнопку нажал не админ — ничего не изменилось")
+TG.clear()
+r = tg(f"approve:{CARD_ORDER}")
+with models.Session() as s:
+    u = s.get(models.User, UID)
+    check(r.status_code == 200 and s.get(models.Order, CARD_ORDER).status == "paid" and u.minutes_left == BAL2 + 60,
+          f"админ нажал «Подтвердить» → минуты начислены ({u.minutes_left})")
+check(any(m == "editMessageCaption" and "Подтверждено" in d["caption"] for m, d, _ in TG), "сообщение в Telegram обновлено")
+tg(f"approve:{CARD_ORDER}")
+tg(f"reject:{CARD_ORDER}")
+with models.Session() as s:
+    check(s.get(models.User, UID).minutes_left == BAL2 + 60 and s.get(models.Order, CARD_ORDER).status == "paid",
+          "повторное нажатие не начисляет второй раз и не отменяет")
+r = postf("/pay/start/pro/card")
+O2 = int(r.headers["Location"].rsplit("/", 1)[1])
+client.post(f"/pay/card/{O2}/receipt", data={"csrf": csrf(), "receipt": (io.BytesIO(png), "c.png")},
+            content_type="multipart/form-data")
+tg(f"reject:{O2}")
+with models.Session() as s:
+    check(s.get(models.Order, O2).status == "cancelled" and s.get(models.User, UID).minutes_left == BAL2 + 60,
+          "«Отклонить» → заказ отменён, минут нет")
+check("tasdiqlanmadi" in get(f"/pay/return/{O2}").get_data(as_text=True), "клиент видит, что оплата не подтверждена")
+r = postf("/pay/start/pro/card")
+O3 = int(r.headers["Location"].rsplit("/", 1)[1])
+client.post(f"/pay/card/{O3}/receipt", data={"csrf": csrf(), "receipt": (io.BytesIO(png), "c.png")},
+            content_type="multipart/form-data")
+
 # ================= INSTAGRAM =================
 check(get("/instagram/connect").status_code == 302, "подключение Instagram → OAuth")
 with client.session_transaction() as s:
@@ -401,6 +475,12 @@ r = client3.get("/admin")
 with client3.session_transaction() as s3:
     tok = s3["csrf"]
 check(r.status_code == 200 and "user@test.uz" in r.get_data(as_text=True), "админка открывается админу")
+check(f"/admin/receipt/{O3}" in r.get_data(as_text=True), "в админке заказ ждёт подтверждения с чеком")
+check(client3.get(f"/admin/receipt/{O3}").status_code == 302, "админ открывает чек")
+client3.post(f"/admin/orders/{O3}", data={"action": "approve", "csrf": tok})
+with models.Session() as s:
+    check(s.get(models.Order, O3).status == "paid", "подтверждение оплаты из админки")
+    BAL = s.get(models.User, UID).minutes_left - 150
 r = client3.post(f"/admin/users/{UID}", data={"action": "minutes", "minutes": "30", "csrf": tok})
 with models.Session() as s:
     check(s.get(models.User, UID).minutes_left == BAL + 180, f"админ начислил минуты ({s.get(models.User, UID).minutes_left} vs {BAL + 180}, {r.status_code})")

@@ -14,6 +14,7 @@ from sqlalchemy import func, or_, select
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import config
+import notify
 import payments
 import storage
 from i18n import t as _t
@@ -34,6 +35,8 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
 app.register_blueprint(payments.bp)
 init_db()
 storage.ensure_cors(config.BASE_URL)
+notify.setup_webhook()
+RECEIPT_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".pdf"}
 
 
 # ===================== общее =====================
@@ -50,7 +53,7 @@ def load_user():
     g.lang = (g.user.lang if g.user else None) or session.get("lang") or _guess_lang()
     if "csrf" not in session:
         session["csrf"] = secrets.token_urlsafe(24)
-    webhook = request.path == "/pay/payme" or request.path.startswith("/pay/click/")
+    webhook = request.path in ("/pay/payme", "/tg/webhook") or request.path.startswith("/pay/click/")
     if request.method == "POST" and not webhook:
         token = request.form.get("csrf") or request.headers.get("X-CSRF")
         if not token or not secrets.compare_digest(token, session["csrf"]):
@@ -416,14 +419,22 @@ def ig_disconnect():
 # ===================== оплата =====================
 @app.get("/pricing")
 def pricing():
-    return render_template("pricing.html", payme=payments.payme_enabled(), click=payments.click_enabled())
+    return render_template("pricing.html", payme=payments.payme_enabled(), click=payments.click_enabled(),
+                           card=payments.card_enabled())
 
 
 @app.post("/pay/start/<plan>/<provider>")
 @login_required
 def pay_start(plan, provider):
-    if plan not in config.PLANS or provider not in ("payme", "click"):
+    if plan not in config.PLANS or provider not in ("payme", "click", "card"):
         abort(404)
+    if provider == "card":
+        if not payments.card_enabled():
+            abort(404)
+        order = Order(user_id=g.user.id, plan=plan, amount=config.PLANS[plan]["price"], provider="card")
+        g.db.add(order)
+        g.db.commit()
+        return redirect(url_for("pay_card", order_id=order.id))
     if (provider == "payme" and not payments.payme_enabled()) or (provider == "click" and not payments.click_enabled()):
         flash(t("pay_unavailable"), "error")
         return redirect(url_for("pricing"))
@@ -432,6 +443,77 @@ def pay_start(plan, provider):
     g.db.commit()
     back = f"{config.BASE_URL}{url_for('pay_return', order_id=order.id)}"
     return redirect(payments.payme_url(order, back) if provider == "payme" else payments.click_url(order, back))
+
+
+def my_order(order_id) -> Order:
+    order = g.db.get(Order, order_id)
+    if not order or order.user_id != g.user.id:
+        abort(404)
+    return order
+
+
+@app.get("/pay/card/<int:order_id>")
+@login_required
+def pay_card(order_id):
+    order = my_order(order_id)
+    if order.provider != "card":
+        abort(404)
+    if order.status != "pending":
+        return redirect(url_for("pay_return", order_id=order.id))
+    return render_template("pay_card.html", order=order, card_number=config.CARD_NUMBER,
+                           card_holder=config.CARD_HOLDER, card_bank=config.CARD_BANK)
+
+
+@app.post("/pay/card/<int:order_id>/receipt")
+@login_required
+def pay_card_receipt(order_id):
+    order = my_order(order_id)
+    if order.provider != "card" or order.status != "pending":
+        return redirect(url_for("pay_return", order_id=order.id))
+    f = request.files.get("receipt")
+    ext = os.path.splitext((f.filename if f else "") or "")[1].lower()
+    if not f or ext not in RECEIPT_EXT:
+        flash(t("receipt_bad"), "error")
+        return redirect(url_for("pay_card", order_id=order.id))
+    tmp = os.path.join(config.WORK_DIR, "receipts")
+    os.makedirs(tmp, exist_ok=True)
+    path = os.path.join(tmp, f"{order.id}_{uuid.uuid4().hex}{ext}")
+    f.save(path)
+    if os.path.getsize(path) > 10 * 1024 * 1024:
+        os.remove(path)
+        flash(t("receipt_bad"), "error")
+        return redirect(url_for("pay_card", order_id=order.id))
+    key = f"receipts/{g.user.id}/{os.path.basename(path)}"
+    storage.put_file(path, key)
+    order.status, order.provider_tx_id, order.state, order.create_time = "review", key, 1, payments.now_ms()
+    g.db.commit()
+    notify.send_receipt(order, g.user.email, path, f"receipt_{order.id}{ext}", ext in (".jpg", ".jpeg", ".png", ".webp"))
+    os.remove(path)
+    return redirect(url_for("pay_return", order_id=order.id))
+
+
+@app.post("/tg/webhook")
+def tg_webhook():
+    """Нажатие «Подтвердить» / «Отклонить» под чеком в Telegram."""
+    if not notify.enabled() or not secrets.compare_digest(
+            request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), notify.webhook_secret()):
+        abort(403)
+    cq = (request.get_json(silent=True) or {}).get("callback_query")
+    if not cq:
+        return "ok"
+    if str(cq.get("from", {}).get("id")) not in config.ADMIN_TG_CHAT_IDS:
+        notify.answer_callback(cq["id"], "Нет доступа")
+        return "ok"
+    action, _, oid = (cq.get("data") or "").partition(":")
+    if action not in ("approve", "reject") or not oid.isdigit():
+        return "ok"
+    status = payments.decide_card(g.db, int(oid), action == "approve")
+    verdict = {"paid": "✅ Подтверждено, минуты начислены", "cancelled": "❌ Отклонено"}.get(status, "Заказ не найден")
+    notify.answer_callback(cq["id"], verdict)
+    msg = cq.get("message") or {}
+    if msg:
+        notify.mark_message(msg["chat"]["id"], msg["message_id"], msg.get("caption", ""), verdict)
+    return "ok"
 
 
 @app.get("/pay/return/<int:order_id>")
@@ -476,6 +558,7 @@ def admin():
     users = g.db.scalars(users_q).all()
     jobs = g.db.scalars(select(Job).order_by(Job.id.desc()).limit(30)).all()
     orders = g.db.scalars(select(Order).where(Order.status != "pending").order_by(Order.id.desc()).limit(30)).all()
+    review = g.db.scalars(select(Order).where(Order.status == "review").order_by(Order.id)).all()
     queue = g.db.scalar(select(func.count(Job.id)).where(Job.status == "queued"))
     integrations = {
         "PostgreSQL": config.DATABASE_URL.startswith("postgresql"),
@@ -486,8 +569,28 @@ def admin():
         "Click": payments.click_enabled(),
         "Instagram": instagram.configured(),
     }
+    integrations["Оплата на карту"] = payments.card_enabled()
+    integrations["Telegram-уведомления"] = notify.enabled()
     return render_template("admin.html", s=stats(g.db), users=users, jobs=jobs, orders=orders, queue=queue, q=q,
-                           integrations=integrations)
+                           integrations=integrations, review=review)
+
+
+@app.post("/admin/orders/<int:order_id>")
+@login_required
+@admin_required
+def admin_order(order_id):
+    payments.decide_card(g.db, order_id, request.form.get("action") == "approve")
+    return redirect(url_for("admin"))
+
+
+@app.get("/admin/receipt/<int:order_id>")
+@login_required
+@admin_required
+def admin_receipt(order_id):
+    order = g.db.get(Order, order_id) or abort(404)
+    if order.provider != "card" or not order.provider_tx_id:
+        abort(404)
+    return redirect(storage.url(order.provider_tx_id, expires=600))
 
 
 @app.post("/admin/users/<int:user_id>")

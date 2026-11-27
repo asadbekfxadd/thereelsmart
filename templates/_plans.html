@@ -23,7 +23,8 @@
     </ul>
     {% if user %}
       <div class="pay">
-        {% if payme is defined and (payme or click) %}
+        {% if payme is defined and (payme or click or card) %}
+          {% if card %}<form method="post" action="{{ url_for('pay_start', plan=code, provider='card') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn {{ 'ghost' if (payme or click) }}">{{ t('pay_card') }}</button></form>{% endif %}
           {% if payme %}<form method="post" action="{{ url_for('pay_start', plan=code, provider='payme') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ t('pay_with') }}: Payme</button></form>{% endif %}
           {% if click %}<form method="post" action="{{ url_for('pay_start', plan=code, provider='click') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn {{ 'ghost' if payme }}">{{ t('pay_with') }}: Click</button></form>{% endif %}
         {% elif payme is defined %}

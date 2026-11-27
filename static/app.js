@@ -102,6 +102,10 @@
     await navigator.clipboard.writeText($("#" + b.dataset.copy).value);
     const old = b.textContent; b.textContent = b.dataset.done; setTimeout(() => b.textContent = old, 1500);
   }));
+  $$("[data-copy-text]").forEach(b => b.addEventListener("click", async () => {
+    await navigator.clipboard.writeText(b.dataset.copyText);
+    const old = b.textContent; b.textContent = b.dataset.done; setTimeout(() => b.textContent = old, 1500);
+  }));
   $$("textarea[data-save]").forEach(ta => {
     let timer;
     ta.addEventListener("input", () => {
@@ -122,10 +126,10 @@
 
   // --- Возврат после оплаты: ждём подтверждения ---
   const pay = $("#pay");
-  if (pay && pay.dataset.status !== "paid") {
+  if (pay && pay.dataset.status !== "paid" && pay.dataset.status !== "cancelled") {
     const check = async () => {
       const d = await (await fetch(pay.dataset.url, { credentials: "same-origin" })).json();
-      if (d.status === "paid") location.reload(); else setTimeout(check, 3000);
+      if (d.status !== pay.dataset.status) location.reload(); else setTimeout(check, 5000);
     };
     setTimeout(check, 2000);
   }

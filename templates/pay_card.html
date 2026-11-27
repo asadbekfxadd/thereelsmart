@@ -1,0 +1,28 @@
+{% extends "base.html" %}
+{% block title %}{{ t('card_title') }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="narrow">
+  <h1>{{ t('card_title') }}</h1>
+  <p class="muted">{{ t('plan_' ~ order.plan) }}: {{ t('plan_includes_minutes', n=plans[order.plan].minutes) }}</p>
+  <ol class="steps" style="grid-template-columns:1fr;gap:28px;margin-top:28px">
+    <li>
+      <h3>{{ t('card_step1') }}</h3>
+      <dl class="kv panel" style="margin-top:12px">
+        <dt>{{ t('card_amount') }}</dt><dd><b style="font-size:1.25rem">{{ money(order.amount) }} {{ t('sum') }}</b></dd>
+        <dt>{{ t('card_number') }}</dt><dd><b id="card" style="font-size:1.25rem;letter-spacing:.04em">{{ card_number }}</b>
+          <button type="button" class="btn ghost small" data-copy-text="{{ card_number|replace(' ', '') }}" data-done="{{ t('copied') }}" style="margin-left:8px">{{ t('copy') }}</button></dd>
+        {% if card_holder %}<dt>{{ t('card_holder') }}</dt><dd>{{ card_holder }}{% if card_bank %}, {{ card_bank }}{% endif %}</dd>{% endif %}
+      </dl>
+    </li>
+    <li>
+      <h3>{{ t('card_step2') }}</h3>
+      <form method="post" action="{{ url_for('pay_card_receipt', order_id=order.id) }}" enctype="multipart/form-data" class="panel" style="margin-top:12px">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <div class="field"><label for="receipt">{{ t('receipt') }}</label><input id="receipt" type="file" name="receipt" accept="image/*,application/pdf" required></div>
+        <button class="btn">{{ t('receipt_send') }}</button>
+      </form>
+    </li>
+    <li><h3>{{ t('card_step3') }}</h3></li>
+  </ol>
+</div></section>
+{% endblock %}

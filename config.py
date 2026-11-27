@@ -68,6 +68,13 @@ CLICK_SERVICE_ID = env("CLICK_SERVICE_ID")
 CLICK_MERCHANT_ID = env("CLICK_MERCHANT_ID")
 CLICK_SECRET_KEY = env("CLICK_SECRET_KEY")
 
+# --- Оплата переводом на карту (ручное подтверждение) ---
+CARD_NUMBER = env("CARD_NUMBER", "")          # например 8600 1234 5678 9012
+CARD_HOLDER = env("CARD_HOLDER", "")          # имя на карте
+CARD_BANK = env("CARD_BANK", "")              # Uzcard / Humo / банк
+ADMIN_TG_BOT_TOKEN = env("ADMIN_TG_BOT_TOKEN")
+ADMIN_TG_CHAT_IDS = [c.strip() for c in env("ADMIN_TG_CHAT_IDS", "").split(",") if c.strip()]
+
 # --- Instagram (Instagram API with Instagram Login) ---
 IG_APP_ID = env("IG_APP_ID")
 IG_APP_SECRET = env("IG_APP_SECRET")
