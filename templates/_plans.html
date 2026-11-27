@@ -1,0 +1,40 @@
+<div class="plans">
+  <div class="plan">
+    <h3>{{ t('plan_free') }}</h3>
+    <p class="muted small">{{ t('plan_free_d') }}</p>
+    <div class="price">0 <small>{{ t('sum') }}</small></div>
+    <ul>
+      <li>{{ t('plan_includes_minutes', n=free_minutes) }}</li>
+      <li>{{ t('plan_includes_subs') }}</li>
+      <li>{{ t('plan_includes_ig') }}</li>
+    </ul>
+    {% if not user %}<a class="btn ghost" href="{{ url_for('register') }}">{{ t('hero_cta') }}</a>{% endif %}
+  </div>
+  {% for code in ['start', 'pro'] %}{% set p = plans[code] %}
+  <div class="plan {{ 'main' if code == 'pro' }}">
+    <h3>{{ t('plan_' ~ code) }}</h3>
+    <p class="muted small">{{ t('plan_' ~ code ~ '_d') }}</p>
+    <div class="price">{{ money(p.price) }} <small>{{ t('sum') }} {{ t('per_month') }}</small></div>
+    <ul>
+      <li>{{ t('plan_includes_minutes', n=p.minutes) }}</li>
+      <li>{{ t('plan_includes_subs') }}</li>
+      <li>{{ t('plan_includes_ig') }}</li>
+      <li>{{ t('plan_rollover') }}</li>
+    </ul>
+    {% if user %}
+      <div class="pay">
+        {% if payme is defined and (payme or click) %}
+          {% if payme %}<form method="post" action="{{ url_for('pay_start', plan=code, provider='payme') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn">{{ t('pay_with') }}: Payme</button></form>{% endif %}
+          {% if click %}<form method="post" action="{{ url_for('pay_start', plan=code, provider='click') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn {{ 'ghost' if payme }}">{{ t('pay_with') }}: Click</button></form>{% endif %}
+        {% elif payme is defined %}
+          <p class="muted small">{{ t('pay_unavailable') }}</p>
+        {% else %}
+          <a class="btn" href="{{ url_for('pricing') }}">{{ t('choose_plan') }}</a>
+        {% endif %}
+      </div>
+    {% else %}
+      <a class="btn {{ '' if code == 'pro' else 'ghost' }}" href="{{ url_for('register') }}">{{ t('choose_plan') }}</a>
+    {% endif %}
+  </div>
+  {% endfor %}
+</div>

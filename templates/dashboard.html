@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% from "_status.html" import status with context %}
+{% block title %}{{ t('nav_dashboard') }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap">
+  <div class="page-head">
+    <h1>{{ t('dash_title') }}</h1>
+    <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
+  </div>
+  <div class="account">
+    <div><div class="big">{{ user.minutes_left|round(0)|int }}</div><span class="muted">{{ t('minutes_left') }}</span></div>
+    <div><b>{{ t('plan_label') }}:</b> {{ t('plan_' ~ (user.plan if user.plan_active else 'free')) }}{% if user.plan_active %}, {{ t('plan_until', d=local(user.plan_until, '%d.%m.%Y')) }}{% endif %}</div>
+    <a class="btn ghost small" href="{{ url_for('pricing') }}">{{ t('top_up') }}</a>
+  </div>
+  {% if jobs %}
+  <table class="jobs">
+    <thead><tr><th>{{ t('source') }}</th><th class="hide-m">{{ t('your_request') }}</th><th>{{ t('job_title') }}</th><th></th></tr></thead>
+    <tbody>
+    {% for j in jobs %}
+      <tr>
+        <td><a href="{{ url_for('job_page', job_id=j.id) }}">{{ j.source_name or ('#' ~ j.id) }}</a><div class="muted small">{{ local(j.created_at) }}{% if j.duration_sec %}, {{ (j.duration_sec / 60)|round(0)|int }} {{ t('minutes') }}{% endif %}</div></td>
+        <td class="hide-m muted small">{{ (j.prompt or '—')|truncate(70) }}</td>
+        <td>{{ t('clips_n', n=j.clips|length) if j.status == 'done' else '' }}</td>
+        <td>{{ status(j) }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <div class="panel empty">
+    <p>{{ t('dash_empty', n=free_minutes) }}</p>
+    <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
+  </div>
+  {% endif %}
+</div></section>
+{% endblock %}

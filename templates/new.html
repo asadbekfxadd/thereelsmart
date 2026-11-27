@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}{{ t('new_title') }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap" style="max-width:820px">
+  <div class="page-head"><h1>{{ t('new_title') }}</h1><span class="muted">{{ user.minutes_left|round(0)|int }} {{ t('minutes_left') }}</span></div>
+  <form id="job-form" method="post" action="{{ url_for('create_job') }}" class="panel">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <input type="hidden" name="source_type" id="source_type" value="upload">
+    <input type="hidden" name="source_key" id="source_key">
+    <input type="hidden" name="source_name" id="source_name">
+
+    <div class="tabs" role="tablist">
+      <button type="button" role="tab" aria-selected="true" data-src="upload">{{ t('src_upload') }}</button>
+      <button type="button" role="tab" aria-selected="false" data-src="drive">{{ t('src_drive') }}</button>
+      <button type="button" role="tab" aria-selected="false" data-src="youtube" {{ '' if youtube_enabled else 'disabled' }}>{{ t('src_youtube') }}{% if not youtube_enabled %}<span class="soon">{{ t('youtube_soon') }}</span>{% endif %}</button>
+    </div>
+
+    <div data-pane="upload">
+      <label class="drop" id="drop" tabindex="0">
+        <strong>{{ t('src_drop') }}</strong>
+        <span class="muted small">{{ t('src_drop_hint', mb=max_mb) }}</span>
+        <input type="file" id="file" accept="video/*" hidden>
+        <div class="file" id="file-name"></div>
+        <div class="bar" id="bar" hidden><i></i></div>
+      </label>
+    </div>
+    <div data-pane="drive" hidden>
+      <div class="field">
+        <label for="drive_url">{{ t('src_drive_label') }}</label>
+        <input id="drive_url" name="drive_url" type="url" placeholder="https://drive.google.com/file/d/…/view">
+        <div class="hint">{{ t('src_drive_hint') }}</div>
+      </div>
+    </div>
+    <div data-pane="youtube" hidden>
+      <div class="field">
+        <label for="youtube_url">{{ t('src_youtube_label') }}</label>
+        <input id="youtube_url" name="youtube_url" type="url" placeholder="https://www.youtube.com/watch?v=…">
+        <div class="hint">{{ t('src_youtube_hint') }}</div>
+      </div>
+    </div>
+
+    <div class="field" style="margin-top:22px">
+      <label for="prompt">{{ t('prompt_label') }}</label>
+      <textarea id="prompt" name="prompt" placeholder="{{ t('prompt_ph') }}"></textarea>
+    </div>
+
+    <div class="grid2">
+      <div class="field"><label for="clips_wanted">{{ t('clips_wanted') }}</label>
+        <select id="clips_wanted" name="clips_wanted">{% for n in [3,5,7,10] %}<option value="{{ n }}" {{ 'selected' if n == 5 }}>{{ n }}</option>{% endfor %}</select></div>
+      <div class="field"><label for="clip_length">{{ t('clip_length') }}</label>
+        <select id="clip_length" name="clip_length">{% for v in ['auto','short','medium','long'] %}<option value="{{ v }}">{{ t('len_' ~ v) }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="field"><label for="sub_lang">{{ t('sub_lang') }}</label>
+      <select id="sub_lang" name="sub_lang">{% for v in ['orig','uz','ru'] %}<option value="{{ v }}">{{ t('sub_' ~ v) }}</option>{% endfor %}</select></div>
+
+    <div class="field">
+      <label>{{ t('layout') }}</label>
+      <div class="choice">
+        <label><input type="radio" name="layout" value="blur" checked><b>{{ t('layout_blur') }}</b><div class="hint">{{ t('layout_blur_d') }}</div></label>
+        <label><input type="radio" name="layout" value="crop"><b>{{ t('layout_crop') }}</b><div class="hint">{{ t('layout_crop_d') }}</div></label>
+      </div>
+    </div>
+
+    <div class="form-foot">
+      <button class="btn big" id="submit">{{ t('submit_job') }}</button>
+      <span class="muted small" id="form-error" role="alert"></span>
+    </div>
+  </form>
+</div></section>
+<script>window.I18N = {uploading: "{{ t('uploading') }}", noSource: "{{ t('err_no_source') }}"};</script>
+{% endblock %}

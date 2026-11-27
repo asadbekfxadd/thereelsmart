@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}{{ t('settings_title') }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap" style="max-width:760px">
+  <div class="page-head"><h1>{{ t('settings_title') }}</h1></div>
+  <div class="panel" style="margin-bottom:20px">
+    <h3>{{ t('ig_title') }}</h3>
+    {% if ig %}
+      <p>{{ t('ig_connected', u=ig.username) }}</p>
+      <form method="post" action="{{ url_for('ig_disconnect') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+    {% elif ig_ready %}
+      <p class="muted">{{ t('ig_need_business') }}</p>
+      <a class="btn" href="{{ url_for('ig_connect') }}">{{ t('ig_connect') }}</a>
+    {% else %}
+      <p class="muted">{{ t('ig_not_configured') }}</p>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h3>{{ t('lang_title') }}</h3>
+    <div class="row" style="display:flex;gap:10px">
+      <a class="btn {{ '' if lang == 'uz' else 'ghost' }} small" href="{{ url_for('set_lang', code='uz') }}">O‘zbekcha</a>
+      <a class="btn {{ '' if lang == 'ru' else 'ghost' }} small" href="{{ url_for('set_lang', code='ru') }}">Русский</a>
+    </div>
+    <dl class="kv" style="margin-top:22px"><dt>{{ t('email') }}</dt><dd>{{ user.email }}</dd><dt>{{ t('plan_label') }}</dt><dd>{{ t('plan_' ~ (user.plan if user.plan_active else 'free')) }}</dd></dl>
+  </div>
+</div></section>
+{% endblock %}

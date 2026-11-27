@@ -1,0 +1,60 @@
+{% extends "base.html" %}
+{% block title %}{{ brand }} — {{ t('hero_title') }}{% endblock %}
+{% block content %}
+<section class="hero">
+  <div class="wrap">
+    <div>
+      <h1>{{ t('hero_title') }}</h1>
+      <p class="lead">{{ t('hero_sub') }}</p>
+      <div class="cta">
+        <a class="btn big" href="{{ url_for('register') }}">{{ t('hero_cta') }}</a>
+        <span class="note">{{ t('hero_note', n=free_minutes) }}</span>
+      </div>
+    </div>
+    <div class="reel" aria-hidden="true">
+      <div class="bg"></div>
+      <div class="frame"><div class="person"></div><div class="mic"></div></div>
+      <div class="title">{{ 'Jamoa — biznesning yuragi' if lang == 'uz' else 'Команда — сердце бизнеса' }}</div>
+      <div class="subs" id="demo-subs" data-text="{{ 'Agar jamoa kuchli bo‘lsa hamma narsa bo‘ladi' if lang == 'uz' else 'Если команда сильная всё получится' }}"></div>
+      <div class="ui"><span></span><span></span><span></span></div>
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="how">
+  <div class="wrap">
+    <h2>{{ t('how_title') }}</h2>
+    <ol class="steps">
+      <li><h3>{{ t('how_1_t') }}</h3><p>{{ t('how_1_d') }}</p></li>
+      <li><h3>{{ t('how_2_t') }}</h3><p>{{ t('how_2_d') }}</p></li>
+      <li><h3>{{ t('how_3_t') }}</h3><p>{{ t('how_3_d') }}</p></li>
+    </ol>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <h2>{{ t('feat_title') }}</h2>
+    <ul class="features">
+      {% for i in range(1, 7) %}<li>{{ t('feat_' ~ i) }}</li>{% endfor %}
+    </ul>
+  </div>
+</section>
+
+<section class="section alt">
+  <div class="wrap">
+    <h2>{{ t('pricing_title') }}</h2>
+    <p class="muted">{{ t('pricing_sub') }}</p>
+    {% include "_plans.html" %}
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap faq">
+    <h2>{{ t('faq_title') }}</h2>
+    {% for i in range(1, 5) %}
+    <details><summary>{{ t('faq_' ~ i ~ '_q') }}</summary><p>{{ t('faq_' ~ i ~ '_a') }}</p></details>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

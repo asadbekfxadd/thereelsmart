@@ -1,0 +1,72 @@
+{% extends "base.html" %}
+{% from "_status.html" import status with context %}
+{% block title %}{{ job.source_name }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap">
+  <div class="page-head">
+    <div><h1>{{ t('job_title') }}</h1><div class="muted">{{ job.source_name }}{% if job.duration_sec %}, {{ (job.duration_sec / 60)|round(0)|int }} {{ t('minutes') }}{% endif %}</div></div>
+    {{ status(job) }}
+  </div>
+  {% if job.prompt %}<p class="muted"><b>{{ t('your_request') }}:</b> {{ job.prompt }}</p>{% endif %}
+
+  {% if job.status not in ('done', 'failed') %}
+  <div class="panel progress-panel" id="progress" data-url="{{ url_for('job_status', job_id=job.id) }}">
+    <p id="progress-label"><b>{{ t('st_' ~ job.status) }}</b></p>
+    <div class="bar"><i style="width: {{ job.progress }}%"></i></div>
+    <p class="muted small" style="margin:12px 0 0">{{ t('job_processing') }}</p>
+  </div>
+  {% elif job.status == 'failed' %}
+  <div class="flash error"><b>{{ t('job_failed') }}.</b> {{ job.error }} {{ t('job_refunded') }}</div>
+  <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
+  {% endif %}
+
+  {% if job.clips %}
+  <div class="clips">
+    {% for c in job.clips %}{% set post = posts.get(c.id) %}
+    <article class="clip" id="clip-{{ c.id }}">
+      <video controls preload="metadata" playsinline poster="{{ storage_url(c.thumb_key) }}" src="{{ storage_url(c.video_key) }}"></video>
+      <div class="body">
+        <h3>{{ c.title or ('Klip ' ~ loop.index) }}</h3>
+        <div class="meta"><span>{{ c.duration }} s</span><span class="score">{{ t('score') }}: <b>{{ c.score }}</b>/100</span></div>
+        <label for="cap-{{ c.id }}" class="small">{{ t('caption') }}</label>
+        <textarea id="cap-{{ c.id }}" data-save="{{ url_for('clip_caption', clip_id=c.id) }}">{{ c.full_caption }}</textarea>
+        <div class="row">
+          <a class="btn small" href="{{ url_for('clip_download', clip_id=c.id) }}">{{ t('download') }}</a>
+          <button type="button" class="btn ghost small" data-copy="cap-{{ c.id }}" data-done="{{ t('copied') }}">{{ t('copy') }}</button>
+        </div>
+        {% if post %}
+          <div class="post-state {{ post.status }}">
+            {% if post.status == 'published' %}{{ t('post_published') }}{% if post.permalink %}: <a href="{{ post.permalink }}" target="_blank" rel="noopener">{{ t('open_post') }}</a>{% endif %}
+            {% elif post.status == 'failed' %}{{ t('post_failed') }}: {{ post.error }}
+            {% else %}{{ t('post_queued') }}: {{ local(post.scheduled_at) }}{% endif %}
+          </div>
+        {% endif %}
+        {% if not post or post.status == 'failed' %}
+        <details>
+          <summary>{{ t('publish') }}</summary>
+          {% if ig %}
+          <form method="post" action="{{ url_for('clip_publish', clip_id=c.id) }}" data-caption-from="cap-{{ c.id }}">
+            <input type="hidden" name="csrf" value="{{ csrf }}">
+            <input type="hidden" name="caption">
+            <button class="btn small">{{ t('publish_now') }} (@{{ ig.username }})</button>
+            <label class="small" for="when-{{ c.id }}">{{ t('publish_schedule') }}</label>
+            <div class="row"><input id="when-{{ c.id }}" type="datetime-local" name="scheduled_at" style="flex:1"><button class="btn ghost small">{{ t('save') }}</button></div>
+          </form>
+          {% else %}
+          <p class="small" style="margin-top:10px"><a href="{{ url_for('settings') }}">{{ t('connect_ig_first') }}</a></p>
+          {% endif %}
+        </details>
+        {% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+  {% endif %}
+
+  {% if job.status in ('done', 'failed') %}
+  <form method="post" action="{{ url_for('delete_job', job_id=job.id) }}" style="margin-top:40px" data-confirm="{{ t('delete_confirm') }}">
+    <input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn danger small">{{ t('delete_job') }}</button>
+  </form>
+  {% endif %}
+</div></section>
+{% endblock %}

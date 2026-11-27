@@ -1,0 +1,9 @@
+flask==3.1.*
+gunicorn>=23
+sqlalchemy==2.0.*
+psycopg[binary]>=3.2
+boto3>=1.35
+gdown>=5.2
+requests>=2.32
+python-dotenv>=1.0
+yt-dlp>=2026.1.1

@@ -1,0 +1,22 @@
+{% extends "base.html" %}
+{% block title %}{{ t(mode ~ '_title') }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="narrow">
+  <h1>{{ t(mode ~ '_title') }}</h1>
+  {% if mode == 'register' %}<p class="muted">{{ t('hero_note', n=free_minutes) }}</p>{% endif %}
+  {% if error %}<div class="flash error" role="alert">{{ error }}</div>{% endif %}
+  <form method="post" class="panel">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    {% if mode == 'register' %}
+    <div class="field"><label for="name">{{ t('name') }}</label><input id="name" name="name" type="text" autocomplete="name" value="{{ request.form.name or '' }}"></div>
+    {% endif %}
+    <div class="field"><label for="email">{{ t('email') }}</label><input id="email" name="email" type="email" required autocomplete="email" value="{{ request.form.email or '' }}"></div>
+    <div class="field"><label for="password">{{ t('password') }}</label><input id="password" name="password" type="password" required minlength="8" autocomplete="{{ 'new-password' if mode == 'register' else 'current-password' }}"></div>
+    <button class="btn big" style="width:100%">{{ t(mode ~ '_title') }}</button>
+  </form>
+  <p class="muted" style="margin-top:18px">
+    {% if mode == 'register' %}{{ t('have_account') }} <a href="{{ url_for('login') }}">{{ t('nav_login') }}</a>
+    {% else %}{{ t('no_account') }} <a href="{{ url_for('register') }}">{{ t('register_title') }}</a>{% endif %}
+  </p>
+</div></section>
+{% endblock %}
