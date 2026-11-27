@@ -116,3 +116,17 @@ def exists(key) -> bool:
 
 def local_dir():
     return LOCAL_STORAGE_DIR
+
+
+def ensure_cors(origin):
+    """Разрешаем браузеру загружать видео прямо в бакет с нашего домена. Ошибки не роняют сайт."""
+    if not USE_S3:
+        return
+    import logging
+    try:
+        client().put_bucket_cors(Bucket=S3_BUCKET, CORSConfiguration={"CORSRules": [{
+            "AllowedOrigins": [origin], "AllowedMethods": ["PUT", "GET", "HEAD"],
+            "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600}]})
+        logging.getLogger("storage").info("bucket CORS set for %s", origin)
+    except Exception as e:  # noqa: BLE001
+        logging.getLogger("storage").warning("bucket CORS not set: %s", e)

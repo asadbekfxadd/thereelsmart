@@ -33,6 +33,7 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30)
 app.register_blueprint(payments.bp)
 init_db()
+storage.ensure_cors(config.BASE_URL)
 
 
 # ===================== общее =====================
