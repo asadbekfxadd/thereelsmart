@@ -11,7 +11,12 @@ import os
 import re
 import subprocess
 
-FONT = os.getenv("SUB_FONT", "Montserrat")
+# Свой шрифт в репозитории (Montserrat под именем ReelSans, лицензия OFL) — одинаковый рендер и замеры везде
+FONTS_DIR = os.getenv("SUB_FONTS_DIR") or os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                                                       "fonts")
+FONT = os.getenv("SUB_FONT", "ReelSans")
+FONT_BLACK = FONT + " Black"
+FONT_FILES = {False: "ReelSans-Bold.ttf", True: "ReelSans-Black.ttf"}
 FPS = 30
 ASPECTS = {"9:16": (1080, 1920), "4:5": (1080, 1350), "1:1": (1080, 1080), "16:9": (1920, 1080)}
 W, H = ASPECTS["9:16"]  # совместимость: размер по умолчанию
@@ -29,23 +34,25 @@ def frame_size(aspect):
 # effect: color — активное слово другим цветом; pop — цвет + увеличение; box — «плашка» под словом;
 #         glow — неоновое свечение; none — без подсветки.  pos — где строка субтитров (доля высоты кадра).
 STYLES = {
-    "karaoke": dict(size=88, upper=False, words=3, chars=22, color="FFFFFF", active="FFE500", outline="000000",
-                    bord=7, shadow=2, effect="color", kw="3DDC84", pos=0.72),
-    "hormozi": dict(size=116, upper=True, words=2, chars=16, color="FFFFFF", active="FFE500", outline="000000",
-                    bord=9, shadow=4, effect="pop", kw="3DDC84", pos=0.68, popin=True),
-    "beast": dict(size=150, upper=True, words=1, chars=14, color="FFFFFF", active="FFFFFF", outline="000000",
-                  bord=11, shadow=7, effect="none", kw="FFE500", pos=0.62, popin=True, rotate=True),
-    "box": dict(size=86, upper=False, words=3, chars=22, color="FFFFFF", active="FFFFFF", outline="111111",
-                bord=4, shadow=0, effect="box", box="7C3AED", kw="FFE500", pos=0.72),
-    "neon": dict(size=94, upper=True, words=3, chars=20, color="FFFFFF", active="00F0FF", outline="0A0A1F",
-                 bord=6, shadow=0, effect="glow", glow="0E7C8C", kw="FF4FD8", pos=0.72),
-    "pop": dict(size=136, upper=True, words=1, chars=14, color="FFFFFF", active="FFFFFF", outline="000000",
-                bord=9, shadow=5, effect="none", kw="FFE500", pos=0.66, popin=True),
-    "minimal": dict(size=66, upper=False, words=6, chars=34, color="FFFFFF", active="FFFFFF", outline="000000",
-                    bord=0, shadow=3, effect="none", kw="FFFFFF", pos=0.80, back="78000000"),
-    "bar": dict(size=62, upper=False, words=6, chars=34, color="FFFFFF", active="FFE500", outline="000000",
-                bord=14, shadow=0, effect="color", kw="FFE500", pos=0.80, boxed=True),
+    "karaoke": dict(size=88, upper=False, words=3, color="FFFFFF", active="FFE500", outline="000000",
+                    bord=7, shadow=2, effect="color", kw="3DDC84", pos=0.66),
+    "hormozi": dict(size=112, upper=True, words=2, color="FFFFFF", active="FFE500", outline="000000",
+                    bord=9, shadow=4, effect="pop", kw="3DDC84", pos=0.64, popin=True, black=True),
+    "beast": dict(size=140, upper=True, words=1, color="FFFFFF", active="FFFFFF", outline="000000",
+                  bord=11, shadow=7, effect="none", kw="FFE500", pos=0.60, popin=True, rotate=True, black=True),
+    "box": dict(size=84, upper=False, words=3, color="FFFFFF", active="FFFFFF", outline="111111",
+                bord=4, shadow=0, effect="box", box="7C3AED", kw="FFE500", pos=0.66),
+    "neon": dict(size=90, upper=True, words=3, color="FFFFFF", active="00F0FF", outline="0A0A1F",
+                 bord=6, shadow=0, effect="glow", glow="0E7C8C", kw="FF4FD8", pos=0.66),
+    "pop": dict(size=128, upper=True, words=1, color="FFFFFF", active="FFFFFF", outline="000000",
+                bord=9, shadow=5, effect="none", kw="FFE500", pos=0.62, popin=True, black=True),
+    "minimal": dict(size=64, upper=False, words=6, color="FFFFFF", active="FFFFFF", outline="000000",
+                    bord=0, shadow=3, effect="none", kw="FFFFFF", pos=0.68, back="78000000"),
+    "bar": dict(size=60, upper=False, words=6, color="FFFFFF", active="FFE500", outline="000000",
+                bord=14, shadow=0, effect="color", kw="FFE500", pos=0.68, boxed=True),
 }
+# Насколько активное слово больше обычного (для расчёта ширины строки)
+ACTIVE_SCALE = {"pop": 1.15, "color": 1.08}
 STYLE_ORDER = ["karaoke", "hormozi", "beast", "box", "neon", "pop", "minimal", "bar"]
 
 FILLER_RE = re.compile(r"^(э+|ээ+м*|эм+|м{2,}|мм+|а{2,}|ы{2,}|хм+|e{2,}|ee+m*|m{2,}|hm+|um+|uh+|uhm+|erm+|a{3,})$",
@@ -305,21 +312,127 @@ def assign_framing(pieces, faces, jump=0.18):
 
 
 # ===================== субтитры (ASS) =====================
-def chunk_words(words, max_words=3, max_chars=22, max_gap=0.6):
-    """Группируем слова в короткие фразы для экрана (2–3 слова — так читают Reels)."""
+# Безопасные зоны Reels (1080×1920): сверху ~14% и снизу ~30–35% кадр закрывает интерфейс Instagram,
+# справа — колонка кнопок. Субтитры, заголовок и логотип держим внутри безопасной зоны,
+# а ширину каждой строки меряем по настоящему шрифту — ни одна строка не выходит за кадр.
+SAFE = {
+    "9:16": dict(side=0.11, top=0.14, sub_bottom=0.68),
+    "4:5": dict(side=0.07, top=0.07, sub_bottom=0.86),
+    "1:1": dict(side=0.07, top=0.07, sub_bottom=0.86),
+    "16:9": dict(side=0.07, top=0.08, sub_bottom=0.88),
+}
+_FONT_CACHE = {}
+NL = "\\N"  # перенос строки в ASS
+
+
+def _pil_font(black=False):
+    """Шрифт для замеров (PIL). → (font, высота строки в единицах PIL) или None."""
+    if black not in _FONT_CACHE:
+        try:
+            from PIL import ImageFont
+            path = os.path.join(FONTS_DIR, FONT_FILES[black])
+            f = ImageFont.truetype(path, 200)
+            # libass (как VSFilter) считает размер шрифта = winAscent + winDescent, а не em
+            _FONT_CACHE[black] = (f, 200 * _win_height(path))
+        except Exception:  # noqa: BLE001 — без PIL меряем приблизительно
+            _FONT_CACHE[black] = None
+    return _FONT_CACHE[black]
+
+
+def _win_height(path):
+    """(usWinAscent + usWinDescent) / unitsPerEm из таблиц шрифта (без лишних зависимостей)."""
+    import struct
+    try:
+        with open(path, "rb") as fh:
+            data = fh.read()
+        num = struct.unpack(">H", data[4:6])[0]
+        tables = {}
+        for i in range(num):
+            tag, _, off, _ = struct.unpack(">4sIII", data[12 + 16 * i:28 + 16 * i])
+            tables[tag] = off
+        upm = struct.unpack(">H", data[tables[b"head"] + 18:tables[b"head"] + 20])[0]
+        o = tables[b"OS/2"]
+        win_asc, win_desc = struct.unpack(">HH", data[o + 74:o + 78])
+        return (win_asc + win_desc) / upm
+    except Exception:  # noqa: BLE001
+        return 1.562  # Montserrat
+
+
+def text_width(text, size, black=False):
+    """Ширина текста в пикселях кадра при размере шрифта ASS `size` (как считает libass)."""
+    f = _pil_font(black)
+    if f:
+        font, line_h = f
+        return font.getlength(text) * size / line_h
+    return sum(0.72 if ch.isupper() else 0.6 for ch in text) * size
+
+
+def safe_area(aspect, layout, src_w, src_h, size, lines=1):
+    """→ dict(max_w, margin_lr, sub_bottom_px, top_px) для формата."""
+    out_w, out_h = frame_size(aspect)
+    z = SAFE.get(aspect, SAFE["9:16"])
+    margin = int(out_w * z["side"])
+    bottom = out_h * z["sub_bottom"]
+    fg = fg_box(aspect, src_w, src_h) if layout == "blur" else None
+    if fg:  # «кадр целиком»: субтитры сразу под картинкой, но не ниже безопасной зоны
+        bottom = min(bottom, fg[1] + out_h * 0.02 + size * 1.25 * lines)
+    return {"max_w": out_w - 2 * margin, "margin": margin, "bottom": int(bottom), "top": int(out_h * z["top"])}
+
+
+FG_Y = {"9:16": 0.40}  # в 9:16 картинку поднимаем повыше — под ней место для субтитров
+
+
+def fg_box(aspect, src_w, src_h):
+    """Где окажется картинка в режиме «кадр целиком»: (top, bottom) в пикселях или None, если она во весь кадр."""
+    out_w, out_h = frame_size(aspect)
+    if not (src_w and src_h) or src_w / src_h <= out_w / out_h + 0.02:
+        return None
+    fg_h = out_w * src_h / src_w
+    if fg_h > out_h * 0.8:
+        return None
+    top = (out_h - fg_h) * FG_Y.get(aspect, 0.5)
+    return top, top + fg_h
+
+
+def chunk_words(words, max_words=3, max_chars=None, max_gap=0.6, fits=None):
+    """Группируем слова в короткие фразы для экрана (2–3 слова — так читают Reels).
+    fits(list_of_words) → помещается ли фраза в одну строку (по настоящей ширине шрифта)."""
     chunks, cur = [], []
     for w in words:
-        text = w["word"]
         if cur:
             gap = w["start"] - cur[-1]["end"]
-            length = sum(len(x["word"]) + 1 for x in cur) + len(text)
-            if len(cur) >= max_words or length > max_chars or gap > max_gap or re.search(r"[.!?…]$", cur[-1]["word"]):
+            too_long = (fits and not fits(cur + [w])) or (
+                max_chars and sum(len(x["word"]) + 1 for x in cur) + len(w["word"]) > max_chars)
+            if len(cur) >= max_words or too_long or gap > max_gap or re.search(r"[.!?…]$", cur[-1]["word"]):
                 chunks.append(cur)
                 cur = []
         cur.append(w)
     if cur:
         chunks.append(cur)
     return chunks
+
+
+def wrap_text(text, size, max_w, black=False, max_lines=2, min_scale=0.6):
+    """Перенос строки по ширине. → (строки, масштаб). Сначала переносим, потом при необходимости уменьшаем."""
+    words = text.split()
+    scale = 1.0
+    while True:
+        lines, cur = [], ""
+        for w in words:
+            cand = (cur + " " + w).strip()
+            if cur and text_width(cand, size * scale, black) > max_w:
+                lines.append(cur)
+                cur = w
+            else:
+                cur = cand
+        if cur:
+            lines.append(cur)
+        widest = max((text_width(x, size * scale, black) for x in lines), default=0)
+        if (len(lines) <= max_lines and widest <= max_w) or scale <= min_scale:
+            if widest > max_w:  # одно огромное слово — уменьшаем дальше, пока не влезет
+                scale *= max_w / widest
+            return lines, scale
+        scale = max(min_scale, scale * 0.92)
 
 
 def _ts(t):
@@ -333,77 +446,114 @@ def _esc(text):
     return text.replace("\\", "").replace("{", "(").replace("}", ")").replace("\n", " ")
 
 
-def _sub_y(layout, src_w, src_h, out_w, out_h, pos):
-    """Где ставить субтитры: при «кадре целиком» — под картинкой, иначе по стилю."""
-    if layout == "blur" and src_w and src_h and src_w / src_h > out_w / out_h + 0.02:
-        fg_h = out_w * src_h / src_w
-        if fg_h < out_h * 0.75:
-            return int((out_h + fg_h) / 2 + out_h * 0.075)
-    return int(out_h * pos)
+def _split_long(word, size, max_w, black):
+    """Очень длинное слово (узбекские суффиксы!) — делим переносом на две строки."""
+    if len(word) < 10 or text_width(word, size, black) <= max_w * 1.6:
+        return [word]
+    mid = len(word) // 2
+    hy = [i for i, ch in enumerate(word) if ch in "-–—" and 2 < i < len(word) - 3]
+    if hy:  # уже есть дефис — переносим по нему, второй дефис не добавляем
+        i = min(hy, key=lambda i: abs(i - mid))
+        return [word[:i + 1], word[i + 1:]]
+    vowels = set("aeiouаеёиоуыэюя")
+    best = min(range(3, len(word) - 3),
+               key=lambda i: abs(i - mid) + (0 if word[i - 1].lower() in vowels else 2))
+    return [word[:best] + "-", word[best:]]
 
 
 def build_ass(words, clip_start, clip_end, title, layout, src_w, src_h, translated_chunks=None, *,
               style="karaoke", brand_color=None, keywords=(), aspect="9:16", hook="full", handle="",
-              words_in_clip_time=False, duration=None):
+              words_in_clip_time=False, duration=None, logo=False):
     """Субтитры клипа. words — слова с временем исходника (или уже клипа, если words_in_clip_time=True).
     translated_chunks — [(start, end, text)] для перевода: показываем фразами без подсветки слов."""
     out_w, out_h = frame_size(aspect)
     st = style_def(style, brand_color)
+    black = bool(st.get("black"))
+    font = FONT_BLACK if black else FONT
     k = out_w / 1080 if out_w < out_h else out_h / 1920 * 1.25  # масштаб шрифтов для разных форматов
     dur = duration if duration is not None else clip_end - clip_start
     offset = 0.0 if words_in_clip_time else clip_start
-    sub_y = _sub_y(layout, src_w, src_h, out_w, out_h, st["pos"])
-    margin_v = max(int(out_h * 0.1), out_h - sub_y)
     size = int(st["size"] * k)
+    bord = int(st["bord"] * k)
+    lines_hint = 2 if translated_chunks else 1
+    area = safe_area(aspect, layout, src_w, src_h, size, lines_hint)
+    max_w = area["max_w"]
+    margin_v = out_h - area["bottom"]
     border_style = 3 if st.get("boxed") else 1
     back = ass_color("000000", "64") if not st.get("back") else f"&H{st['back']}"
+    outline_c = ass_color(st["outline"])
     if st.get("boxed"):
-        back = ass_color(st["outline"], "50")
+        back, outline_c = ass_color(st["outline"], "50"), ass_color("000000", "50")
     title_size = int(64 * k)
+    hsize = int(36 * k)
     header = f"""[Script Info]
 ScriptType: v4.00+
 PlayResX: {out_w}
 PlayResY: {out_h}
-WrapStyle: 0
+WrapStyle: 2
 ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Sub,{FONT},{size},{ass_color(st['color'])},{ass_color(st['color'])},{ass_color(st['outline'] if not st.get('boxed') else '000000', '00' if not st.get('boxed') else '50')},{back},-1,0,0,0,100,100,0,0,{border_style},{int(st['bord'] * k)},{int(st['shadow'] * k)},2,{int(70 * k)},{int(70 * k)},{margin_v},1
-Style: Title,{FONT},{title_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,{int(18 * k)},0,8,{int(90 * k)},{int(90 * k)},{int(out_h * 0.1)},1
-Style: Handle,{FONT},{int(38 * k)},&H40FFFFFF,&H40FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,{max(1, int(2 * k))},0,7,{int(40 * k)},{int(40 * k)},{int(50 * k)},1
+Style: Sub,{font},{size},{ass_color(st['color'])},{ass_color(st['color'])},{outline_c},{back},{0 if black else -1},0,0,0,100,100,0,0,{border_style},{bord},{int(st['shadow'] * k)},2,{area['margin']},{area['margin']},{margin_v},1
+Style: Title,{FONT},{title_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,{int(16 * k)},0,8,{area['margin']},{area['margin']},{area['top']},1
+Style: Handle,{FONT},{hsize},&H30FFFFFF,&H30FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,{max(1, int(2 * k))},0,7,{int(out_w * 0.06)},{int(out_w * 0.06)},{int(out_h * 0.075)},1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
 """
     events = []
+    up = (lambda s: s.upper()) if st["upper"] else (lambda s: s)
     if title and hook != "off":
         t_end = min(dur, 4.5) if hook == "intro" else dur
-        anim = r"{\fad(120,250)\fscx70\fscy70\t(0,180,\fscx100\fscy100)}" if hook == "intro" else r"{\fad(150,0)}"
-        events.append(f"Dialogue: 1,{_ts(0)},{_ts(t_end)},Title,,0,0,0,,{anim}{_esc(title.upper() if st['upper'] and hook == 'intro' else title)}")
+        text = title.upper() if st["upper"] and hook == "intro" else title
+        t_lines, t_scale = wrap_text(_esc(text), title_size, max_w - 2 * int(16 * k), False, max_lines=3)
+        fs = f"\\fs{int(title_size * t_scale)}" if t_scale < 0.999 else ""
+        anim = (r"{\fad(120,250)\fscx70\fscy70\t(0,180,\fscx100\fscy100)" + fs + "}") if hook == "intro" \
+            else (r"{\fad(150,0)" + fs + "}")
+        events.append(f"Dialogue: 1,{_ts(0)},{_ts(t_end)},Title,,0,0,0,,{anim}{NL.join(t_lines)}")
     if handle:
-        events.append(f"Dialogue: 2,{_ts(0)},{_ts(dur)},Handle,,0,0,0,,{_esc(handle)}")
+        h = _esc(handle)[:32]
+        hw = text_width(h, hsize, False)
+        room = out_w * (0.55 if logo else 0.88)
+        fs = f"{{\\fs{int(hsize * room / hw)}}}" if hw > room else ""
+        events.append(f"Dialogue: 2,{_ts(0)},{_ts(dur)},Handle,,0,0,0,,{fs}{h}")
 
-    up = (lambda s: s.upper()) if st["upper"] else (lambda s: s)
-    kw = {_norm(x) for x in (keywords or ()) if _norm(x)}
     if translated_chunks:
         for s, e, text in translated_chunks:
             a, b = max(0.0, s - offset), min(dur, e - offset)
-            if b > a:
-                events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Sub,,0,0,0,,{_esc(up(text))}")
+            if b <= a:
+                continue
+            lines, scale = wrap_text(_esc(up(text)), size, max_w - 2 * bord, black, max_lines=2)
+            fs = f"{{\\fs{int(size * scale)}}}" if scale < 0.999 else ""
+            events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Sub,,0,0,0,,{fs}{NL.join(lines)}")
         return header + "\n".join(events) + "\n"
 
+    act_scale = ACTIVE_SCALE.get(st["effect"], 1.0)
+    extra = 2 * bord + (2 * int(16 * k) - 2 * bord if st["effect"] == "box" else 0) + (8 * k if st.get("rotate") else 0)
+
+    def line_w(ws, scale=1.0):
+        texts = [up(x["word"]) for x in ws]
+        full = text_width(" ".join(texts), size * scale, black)
+        biggest = max(text_width(x, size * scale, black) for x in texts)
+        return full + biggest * (act_scale - 1) + extra * scale
+
     inside = [w for w in words if w["end"] - offset > 0 and w["start"] - offset < dur]
-    chunks = chunk_words(inside, max_words=st["words"], max_chars=st["chars"])
+    chunks = chunk_words(inside, max_words=st["words"], fits=lambda ws: line_w(ws) <= max_w)
     act, kwc, base = ass_color(st["active"]), ass_color(st["kw"]), ass_color(st["color"])
+    kw = {_norm(x) for x in (keywords or ()) if _norm(x)}
     for ci, chunk in enumerate(chunks):
         c_start = chunk[0]["start"]
         c_end = chunk[-1]["end"] + 0.15
         if ci + 1 < len(chunks):  # фраза не должна наезжать на следующую
             c_end = min(c_end, chunks[ci + 1][0]["start"])
-        rot = ""
-        if st.get("rotate"):
-            rot = r"\frz" + ("-2" if ci % 2 else "2")
+        # одно слово шире экрана: делим переносом или уменьшаем шрифт фразы
+        pieces = [_split_long(up(x["word"]), size, max_w, black) for x in chunk]
+        width = line_w(chunk) if all(len(p) == 1 for p in pieces) else max(
+            text_width(part, size, black) * act_scale + extra for p in pieces for part in p)
+        f = min(1.0, max_w / width) if width > 0 else 1.0
+        B = max(20, int(100 * f))  # базовый масштаб фразы, %
+        rot = (r"\frz" + ("-2" if ci % 2 else "2")) if st.get("rotate") else ""
         for i, w in enumerate(chunk):
             a = (w["start"] if i else c_start) - offset
             b = (chunk[i + 1]["start"] if i + 1 < len(chunk) else c_end) - offset
@@ -412,28 +562,29 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
                 continue
             parts = []
             for j, x in enumerate(chunk):
-                word = _esc(up(x["word"]))
+                word = "\\N".join(_esc(p) for p in pieces[j])
                 is_kw = _norm(x["word"]) in kw
                 color = kwc if is_kw else base
+                reset = f"\\fscx{B}\\fscy{B}"
                 if j == i and st["effect"] != "none":
-                    if st["effect"] == "pop":
-                        parts.append(f"{{\\c{act}&\\fscx115\\fscy115}}{word}{{\\c{base}&\\fscx100\\fscy100}}")
+                    if st["effect"] in ("pop", "color"):
+                        sc = int(B * act_scale)
+                        parts.append(f"{{\\c{act}&\\fscx{sc}\\fscy{sc}}}{word}{{\\c{base}&{reset}}}")
                     elif st["effect"] == "box":
                         bc = ass_color(st["box"])
-                        parts.append(f"{{\\3c{bc}&\\bord{int(16 * k)}}}{word}{{\\3c{ass_color(st['outline'])}&\\bord{int(st['bord'] * k)}}}")
+                        parts.append(f"{{\\3c{bc}&\\bord{int(16 * k)}}}{word}{{\\3c{outline_c}&\\bord{bord}}}")
                     elif st["effect"] == "glow":
-                        parts.append(f"{{\\c{act}&\\3c{ass_color(st['glow'])}&\\bord{int(5 * k)}\\blur5}}{word}{{\\c{base}&\\3c{ass_color(st['outline'])}&\\bord{int(st['bord'] * k)}\\blur0}}")
-                    else:
-                        parts.append(f"{{\\c{act}&\\fscx108\\fscy108}}{word}{{\\c{base}&\\fscx100\\fscy100}}")
+                        parts.append(f"{{\\c{act}&\\3c{ass_color(st['glow'])}&\\bord{int(5 * k)}\\blur5}}{word}"
+                                     f"{{\\c{base}&\\3c{outline_c}&\\bord{bord}\\blur0}}")
                 elif is_kw:
                     parts.append(f"{{\\c{color}&}}{word}{{\\c{base}&}}")
                 else:
                     parts.append(word)
-            lead = ""
             if st.get("popin") and i == 0:
-                lead = r"{\fscx70\fscy70\t(0,90,\fscx100\fscy100)" + rot + "}"
-            elif rot:
-                lead = "{" + rot + "}"
+                lo = int(B * 0.7)
+                lead = f"{{\\fscx{lo}\\fscy{lo}\\t(0,90,\\fscx{B}\\fscy{B}){rot}}}"
+            else:
+                lead = f"{{\\fscx{B}\\fscy{B}{rot}}}" if (B != 100 or rot) else ""
             events.append(f"Dialogue: 0,{_ts(a)},{_ts(b)},Sub,,0,0,0,,{lead}{' '.join(parts)}")
     return header + "\n".join(events) + "\n"
 
@@ -458,6 +609,8 @@ def _even(x):
 
 def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0):
     """Фильтр кадрирования одного куска под формат out_w×out_h."""
+    aspect = next((a for a, wh in ASPECTS.items() if wh == (out_w, out_h)), "9:16")
+    fy = FG_Y.get(aspect, 0.5)
     src_ar = src_w / src_h if src_w and src_h else 16 / 9
     out_ar = out_w / out_h
     if abs(src_ar - out_ar) < 0.03:
@@ -471,7 +624,7 @@ def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0):
     else:
         f = (f"split=2[ba][bb];[ba]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
              f"boxblur=luma_radius=28:luma_power=2,eq=brightness=-0.08[bg];"
-             f"[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)/2")
+             f"[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
     if zoom and zoom > 1.0:
         f += f",scale={_even(out_w * zoom)}:{_even(out_h * zoom)},crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42"
     return f + f",setsar=1,fps={FPS},format=yuv420p"
@@ -516,6 +669,7 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     ass_name = f"subs_{tag}.ass"
     with open(os.path.join(workdir, ass_name), "w", encoding="utf-8") as f:
         f.write(ass_text)
+    fonts_dir = fonts_dir or (FONTS_DIR if os.path.isdir(FONTS_DIR) else None)
     fonts = f":fontsdir={fonts_dir}" if fonts_dir else ""
     inputs = ["-f", "concat", "-safe", "0", "-i", list_path]
     graph = ["[0:v]null[v0]"]
@@ -524,13 +678,18 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     if progress:
         ph = max(8, int(out_h * 0.007))
         graph.append(f"color=c=0x{progress_color.lstrip('#')}:s={out_w}x{ph}:r={FPS}:d={total + 0.5:.3f}[pb]")
-        graph.append(f"[{vlast}][pb]overlay=x='-W+W*t/{max(total, 0.1):.3f}':y=H-h:eval=frame:shortest=0[v1]")
+        # в 9:16 низ закрыт интерфейсом Instagram (у него своя полоска) — наш прогресс-бар сверху
+        py = "0" if out_h > out_w else "H-h"
+        graph.append(f"[{vlast}][pb]overlay=x='-W+W*t/{max(total, 0.1):.3f}':y={py}:eval=frame:shortest=0[v1]")
         vlast = "v1"
     if logo_path and os.path.exists(logo_path):
         inputs += ["-i", logo_path]
-        lw = int(out_w * 0.16)
-        graph.append(f"[{idx}:v]scale={lw}:-1,format=rgba,colorchannelmixer=aa=0.88[lg]")
-        graph.append(f"[{vlast}][lg]overlay=W-w-{int(out_w * 0.04)}:{int(out_h * 0.03)}[v2]")
+        # логотип в правом верхнем углу, но ниже шапки Instagram и выше заголовка (не наезжает на текст)
+        lw, lh = int(out_w * 0.16), int(out_h * (0.055 if out_h > out_w else 0.09))
+        top = int(out_h * (0.078 if out_h > out_w else 0.04))
+        graph.append(f"[{idx}:v]scale=w={lw}:h={lh}:force_original_aspect_ratio=decrease,format=rgba,"
+                     f"colorchannelmixer=aa=0.88[lg]")
+        graph.append(f"[{vlast}][lg]overlay=W-w-{int(out_w * 0.06)}:{top}[v2]")
         vlast = "v2"
         idx += 1
     graph.append(f"[{vlast}]ass={ass_name}{fonts}[v]")

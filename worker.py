@@ -153,7 +153,8 @@ def render_one(ctx: Ctx, c: dict, name: str):
     ass = render.build_ass(kept, 0, total, title, layout, ctx.info["width"], ctx.info["height"], translated,
                            style=style, brand_color=ctx.brand_color, keywords=c.get("keywords") or (),
                            aspect=ctx.aspect, hook=o.get("hook") or "full",
-                           handle=ctx.handle if o["brand"] else "", words_in_clip_time=True, duration=total)
+                           handle=ctx.handle if o["brand"] else "", words_in_clip_time=True, duration=total,
+                           logo=bool(ctx.logo and o["brand"]))
     out = os.path.join(ctx.work, f"{name}.mp4")
     render.render_clip(ctx.src, out, start, end, ass, layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
                        src_w=ctx.info["width"], src_h=ctx.info["height"], progress=o["progress"],

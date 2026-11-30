@@ -4,6 +4,9 @@
 {% block content %}
 <section class="page"><div class="wrap" style="max-width:920px">
   <div class="page-head"><h1>{{ t('new_title') }}</h1><span class="pill">{{ user.minutes_left|round(0)|int }} {{ t('minutes_left') }}</span></div>
+  <ol class="howto">
+    <li>{{ t('howto_1') }}</li><li>{{ t('howto_2') }}</li><li>{{ t('howto_3') }}</li>
+  </ol>
   <form id="job-form" method="post" action="{{ url_for('create_job') }}" class="stack">
     <input type="hidden" name="csrf" value="{{ csrf }}">
     <input type="hidden" name="source_type" id="source_type" value="upload">
@@ -70,6 +73,8 @@
       </div>
     </div>
 
+    <details class="advanced">
+      <summary><b>{{ t('adv_title') }}</b><span class="hint">{{ t('adv_hint') }}</span></summary>
     <div class="panel">
       <h2 class="step-h"><span>3</span>{{ t('step_style') }}</h2>
       <div class="styles" role="radiogroup" aria-label="{{ t('caption_style') }}">
@@ -119,6 +124,7 @@
       <p class="hint" style="margin-top:14px"><a href="{{ url_for('settings') }}#brand">{{ t('brand_setup') }}</a></p>
     </div>
 
+    </details>
     <div class="form-foot sticky-foot">
       <button class="btn big" id="submit">{{ t('submit_job') }}</button>
       <span class="muted small" id="form-error" role="alert"></span>

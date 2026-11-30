@@ -543,3 +543,26 @@ input.color { width: 56px; height: 42px; padding: 4px; }
   .fgrid, .who { grid-template-columns: 1fr; }
   .styles.compact { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* «для чайника»: три шага и свёрнутые настройки */
+.howto { list-style: none; counter-reset: h; padding: 0; margin: 0 0 18px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+.howto li { counter-increment: h; background: #EEF3FF; border-radius: var(--radius-s); padding: 12px 14px 12px 48px; position: relative; font-weight: 500; }
+.howto li::before { content: counter(h); position: absolute; left: 12px; top: 50%; transform: translateY(-50%); width: 26px; height: 26px;
+  border-radius: 50%; background: var(--cobalt); color: var(--white); display: grid; place-items: center; font-weight: 700; font-size: .9rem; }
+.advanced { display: grid; gap: 20px; }
+.advanced > summary { cursor: pointer; list-style: none; background: var(--white); border: 1px dashed var(--line); border-radius: var(--radius-m);
+  padding: 16px 20px; display: grid; gap: 4px; }
+.advanced > summary::-webkit-details-marker { display: none; }
+.advanced > summary b::before { content: "⚙ "; }
+.advanced[open] > summary { border-style: solid; }
+@media (max-width: 760px) { .howto { grid-template-columns: 1fr; } }
+
+/* мобильные: ничего не вылезает за экран */
+.stack > *, .grid2 > *, .grid3 > *, .advanced > *, .editor > *, .ed-side > * { min-width: 0; }
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs button { white-space: nowrap; }
+input[type=file], audio, video, img, select, textarea, input { max-width: 100%; }
+@media (max-width: 760px) {
+  .inline-pop .pop, .ai-pop .pop { position: fixed; left: 4vw; right: 4vw; top: auto; bottom: 12px; width: auto; }
+  .seg label { min-width: 0; flex: 1 1 60px; }
+}
