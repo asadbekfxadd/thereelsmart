@@ -190,6 +190,24 @@
     ta.focus();
   }));
 
+  // --- Жанр монтажа «как у про»: подставляем стиль, длину, хук и эффекты ---
+  $$("[data-genre]").forEach(b => b.addEventListener("click", () => {
+    const on = !b.classList.contains("on");
+    $$("[data-genre]").forEach(x => x.classList.toggle("on", on && x === b));
+    $("#genre").value = on ? b.dataset.genre : "";
+    if (!on) return;
+    const gp = JSON.parse(b.dataset.gp || "{}");
+    const set = (sel, v) => { const el = document.querySelector(sel); if (el) { el.checked = v; el.dispatchEvent(new Event("change", {bubbles: true})); } };
+    if (gp.style) set(`input[name=caption_style][value="${gp.style}"]`, true);
+    if (gp.hook) set(`input[name=hook][value="${gp.hook}"]`, true);
+    const len = $("#clip_length"); if (len && gp.length) len.value = gp.length;
+    (gp.on || []).forEach(n => set(`input[type=checkbox][name="${n}"]`, true));
+    (gp.off || []).forEach(n => set(`input[type=checkbox][name="${n}"]`, false));
+    const ta = $("#prompt");
+    if (ta && (!ta.value.trim() || ta.dataset.auto === "1")) { ta.value = b.dataset.text; ta.dataset.auto = "1"; }
+  }));
+  const pta = $("#prompt"); if (pta) pta.addEventListener("input", () => { pta.dataset.auto = ""; });
+
   // --- AI переписывает подпись ---
   $$("[data-ai]").forEach(b => b.addEventListener("click", async () => {
     const box = b.closest(".pop");

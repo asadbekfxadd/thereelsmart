@@ -57,6 +57,12 @@
 
     <div class="panel">
       <h2 class="step-h"><span>2</span>{{ t('step_prompt') }}</h2>
+      <input type="hidden" name="genre" id="genre" value="">
+      <div class="genre-label small muted" style="margin-bottom:8px">{{ t('genre_label') }}</div>
+      <div class="genres" role="group" aria-label="{{ t('genre_label') }}">
+        {% for g, gp in genres.items() %}<button type="button" class="genre" data-genre="{{ g }}" data-gp='{{ gp|tojson }}' data-text="{{ t('genre_' ~ g ~ '_text') }}"><b>{{ t('genre_' ~ g) }}</b><span>{{ t('genre_' ~ g ~ '_d') }}</span></button>{% endfor %}
+      </div>
+      <label class="switch" style="margin:4px 0 16px"><input type="checkbox" name="series" value="1"><span class="sw" aria-hidden="true"></span><span><b>{{ t('opt_series') }}</b><span class="hint">{{ t('opt_series_d') }}</span></span></label>
       <div class="chips" role="group" aria-label="{{ t('presets') }}">
         {% for p in presets %}<button type="button" class="chip" data-preset="{{ t('preset_' ~ p ~ '_text') }}">{{ t('preset_' ~ p) }}</button>{% endfor %}
       </div>

@@ -259,6 +259,12 @@ input:focus, textarea:focus, select:focus { outline: none; border-color: var(--c
   border-top: 3px solid var(--white); transform: translateX(-50%) rotate(45deg); }
 
 /* пресеты запроса */
+.genres { display: grid; grid-template-columns: repeat(auto-fill, minmax(128px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.genre { text-align: left; border: 1px solid var(--line); background: var(--paper); border-radius: 12px; padding: 10px 12px;
+  cursor: pointer; font: inherit; color: inherit; display: flex; flex-direction: column; gap: 2px; transition: border-color .15s, background .15s; }
+.genre b { font-size: 14px; } .genre span { font-size: 12px; color: var(--muted, #6b7280); line-height: 1.3; }
+.genre:hover { border-color: var(--cobalt); }
+.genre.on { border-color: var(--cobalt); background: #EEF3FF; box-shadow: inset 0 0 0 1px var(--cobalt); }
 .chips { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
 .chip { border: 1px solid var(--line); background: var(--paper); border-radius: 999px; padding: 7px 14px; cursor: pointer;
   font: 500 .92rem var(--body); color: var(--ink); }

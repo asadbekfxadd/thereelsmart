@@ -7,6 +7,7 @@
     <div class="field"><label>{{ t('clips_wanted') }}</label><select name="clips_wanted">{% for n in [3,5,7,10] %}<option value="{{ n }}" {{ 'selected' if n == (st.get('clips_wanted') or 5) }}>{{ n }}</option>{% endfor %}</select></div>
     <div class="field"><label>{{ t('clip_length') }}</label><select name="clip_length">{% for v in ['auto','short','medium','long'] %}<option value="{{ v }}" {{ 'selected' if v == st.get('clip_length') }}>{{ t('len_' ~ v) }}</option>{% endfor %}</select></div>
     <div class="field"><label>{{ t('sub_lang') }}</label><select name="sub_lang">{% for v in ['orig','uz','ru'] %}<option value="{{ v }}" {{ 'selected' if v == st.get('sub_lang') }}>{{ t('sub_' ~ v) }}</option>{% endfor %}</select></div>
+    <div class="field"><label>{{ t('watch_genre') }}</label><select name="genre"><option value="">{{ t('genre_none') }}</option>{% for g in genres %}<option value="{{ g }}" {{ 'selected' if g == st.get('genre') }}>{{ t('genre_' ~ g) }}</option>{% endfor %}</select></div>
     <div class="field"><label>{{ t('watch_style') }}</label><select name="caption_style">{% for v in styles %}<option value="{{ v }}" {{ 'selected' if v == (st.get('caption_style') or bk.get('style')) }}>{{ t('style_' ~ v) }}</option>{% endfor %}</select></div>
   </div>
   {% if ig %}<label class="row small" style="gap:8px;margin:6px 0 12px"><input type="checkbox" name="autopost" value="1" {{ 'checked' if st.get('autopost') }}> {{ t('watch_autopost') }}</label>

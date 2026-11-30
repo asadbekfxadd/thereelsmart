@@ -201,7 +201,27 @@ SELECT_SYSTEM = (
 )
 
 
-def select_clips(segments, user_prompt, n, length, duration, out_lang, lohi=None, timeline=""):
+# Жанры монтажа: как топовые клипперы режут разный контент
+GENRES = {
+    "podcast": ("Podcast / interview. Find self-contained exchanges: a sharp question and the guest's strongest "
+                "answer, hot takes, disagreements, personal confessions, surprising numbers. Keep the question if it "
+                "gives context. Prefer moments with emotion or a laugh between speakers."),
+    "motivation": ("Motivation. Pick lines with strong emotional charge and a universal message: discipline, "
+                   "failure and comeback, money and success mindset. The clip must build to a quotable punchline "
+                   "that people want to save and send to a friend."),
+    "expert": ("Expert / education. Each clip teaches exactly one concrete thing: a tip, a mistake to avoid, a "
+               "step-by-step, a myth busted. Open with the problem or the result, then the how. Avoid vague talk."),
+    "funny": ("Humor. Pick moments with a setup and a punchline, awkward or absurd situations, reactions and "
+              "laughter. Short clips; end right after the laugh, never explain the joke."),
+    "business": ("Business / sales. Pick moments about money, numbers, cases and results, objections and how to "
+                 "handle them. Clips should build trust in the speaker and lead to a DM or purchase."),
+    "story": ("Storytelling. Pick moments that are stories: a situation, tension, a turn and an ending. Keep enough "
+              "setup that a new viewer understands who and what; end on the twist or the lesson."),
+}
+
+
+def select_clips(segments, user_prompt, n, length, duration, out_lang, lohi=None, timeline="", genre=None,
+                 series=False):
     lo, hi = lohi or LENGTHS.get(length, LENGTHS["auto"])
     lang = LANG_NAMES.get(out_lang, "the same language as the transcript")
     action = ""
@@ -228,6 +248,10 @@ The creator's request (follow it; it may be in Uzbek or Russian):
 {user_prompt.strip() or "Pick the most engaging, viral-worthy moments."}
 </request>
 
+{f"Editing genre — {GENRES[genre]}" if genre in GENRES else ""}
+{"SERIES MODE: the clips are consecutive parts (part 1, 2, 3…) of one continuous story or topic, in the order "
+ "they happen in the video. Part 1 hooks hard; every part except the last ends on an open question or cliffhanger "
+ "so viewers go to the next part; titles must not contain part numbers (they are added later)." if series else ""}
 Pick exactly {n} clips if the video allows it (fewer only if it is truly too short). Each clip must be {lo}-{hi}
 seconds long, be understandable on its own, and not overlap other clips. Speech clips start at the start of a
 segment and end at the end of a segment; prefer clips whose first sentence works as a hook.

@@ -79,6 +79,21 @@ LAYOUTS = ("face", "blur", "crop")
 OPTION_FLAGS = ("teaser", "jumpcuts", "fillers", "zoom", "sfx", "emoji", "color", "audio", "progress", "music",
                 "brand", "replay")
 PROMPT_PRESETS = ("viral", "tips", "story", "funny", "sales", "quotes")
+# Пресеты «как у про»: стиль субтитров, длина, хук и эффекты под жанр (подставляются на странице нового видео)
+GENRE_PRESETS = {
+    "podcast": {"style": "karaoke", "length": "medium", "hook": "full", "on": ["teaser", "jumpcuts", "fillers", "zoom",
+                "audio", "replay"], "off": ["emoji", "sfx"]},
+    "motivation": {"style": "beast", "length": "short", "hook": "full", "on": ["teaser", "zoom", "color", "audio",
+                   "sfx", "replay"], "off": ["emoji"]},
+    "expert": {"style": "box", "length": "medium", "hook": "full", "on": ["jumpcuts", "fillers", "zoom", "emoji",
+               "audio", "progress"], "off": ["teaser"]},
+    "funny": {"style": "pop", "length": "short", "hook": "intro", "on": ["sfx", "emoji", "zoom", "replay"],
+              "off": ["teaser", "progress"]},
+    "business": {"style": "hormozi", "length": "medium", "hook": "full", "on": ["teaser", "jumpcuts", "fillers",
+                 "zoom", "emoji", "audio"], "off": []},
+    "story": {"style": "minimal", "length": "long", "hook": "full", "on": ["audio", "color", "progress"],
+              "off": ["emoji", "sfx", "teaser"]},
+}
 HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
@@ -136,7 +151,8 @@ def inject():
             "brand": config.BRAND, "support": config.SUPPORT_TELEGRAM, "is_admin": is_admin(),
             "storage_url": storage.url, "youtube_enabled": YOUTUBE_ENABLED, "max_mb": config.MAX_UPLOAD_MB,
             "styles": STYLE_ORDER, "style_defs": STYLES, "aspects": list(ASPECTS), "layouts": LAYOUTS,
-            "option_flags": OPTION_FLAGS, "presets": PROMPT_PRESETS, "ref_bonus": config.REF_BONUS,
+            "option_flags": OPTION_FLAGS, "presets": PROMPT_PRESETS,
+            "genres": GENRE_PRESETS, "ref_bonus": config.REF_BONUS,
             "ref_bonus_new": config.REF_BONUS_NEW, "fmt_time": fmt_time, "compact": compact}
 
 
@@ -399,6 +415,8 @@ def create_job():
     options = {k: f.get(k) in ("1", "on", "true") for k in OPTION_FLAGS}
     options["hook"] = pick("hook", ("full", "intro", "off"), "full")
     options["autopost"] = f.get("autopost") in ("1", "on", "true") and bool(g.user.instagram)
+    options["genre"] = f.get("genre") if f.get("genre") in ai.GENRES else None
+    options["series"] = f.get("series") in ("1", "on", "true")
     ra, rb = parse_time(f.get("range_start")), parse_time(f.get("range_end"))
     if rb and rb - ra >= 20:
         options["range_start"], options["range_end"] = ra, rb
@@ -870,6 +888,7 @@ def _watch_settings(f):
             "clip_length": pick("clip_length", ("auto", "short", "medium", "long"), "auto"),
             "sub_lang": pick("sub_lang", ("orig", "uz", "ru"), "orig"),
             "caption_style": pick("caption_style", tuple(STYLES), (g.user.brand or {}).get("style") or "karaoke"),
+            "genre": pick("genre", tuple(ai.GENRES), None),
             "autopost": f.get("autopost") in ("1", "on") and bool(g.user.instagram)}
 
 

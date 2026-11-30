@@ -438,7 +438,8 @@ def process_job(job_id):
         if not clips:
             try:
                 raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
-                                      lohi=(lo, hi), timeline=analysis.timeline_text(tl))
+                                      lohi=(lo, hi), timeline=analysis.timeline_text(tl), genre=opts.get("genre"),
+                                      series=bool(opts.get("series")))
             except Exception as e:  # noqa: BLE001 — AI подвёл: режем по речи/движению, а не роняем задачу
                 log.warning("AI select failed, fallback: %s", e)
                 raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
@@ -451,6 +452,8 @@ def process_job(job_id):
                 c["details"] = {**(c.get("details") or {}), "action": True}
                 if not (c.get("title") or "").strip():
                     c["title"] = vision.default_title([], meta_lang)
+        if opts.get("series") and len(clips) > 1:
+            label_series(clips, meta_lang)
         if not clips:
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
         job_log(job_id, lang_ui, "lg_moments", n=len(clips), best=max(c["score"] for c in clips))
@@ -735,6 +738,23 @@ def refresh_tokens():
         s.commit()
 
 
+SERIES_LABEL = {"ru": ("Часть {i}", "Продолжение — в части {j} 👉 в профиле"),
+                "uz": ("{i}-qism", "Davomi — {j}-qismda 👉 profilda"),
+                "en": ("Part {i}", "Part {j} is on my profile 👉")}
+
+
+def label_series(clips, lang):
+    """Серия: клипы по порядку видео, «Часть 1/2/3» в заголовке и призыв смотреть следующую часть."""
+    clips.sort(key=lambda c: c["start"])
+    part, nxt = SERIES_LABEL.get(lang, SERIES_LABEL["uz"])
+    for i, c in enumerate(clips, 1):
+        title = (c.get("title") or "").strip()
+        c["title"] = f"{part.format(i=i)}: {title}"[:200] if title else part.format(i=i)
+        if i < len(clips):
+            c["caption"] = f"{(c.get('caption') or '').strip()}\n\n{nxt.format(j=i + 1)}".strip()
+        c["details"] = {**(c.get("details") or {}), "series": i}
+
+
 # ===== Автопилот YouTube =====
 WATCH_OPTS = {"teaser": True, "replay": True, "sfx": True, "emoji": True, "color": True, "jumpcuts": True,
               "fillers": True, "zoom": True, "audio": True, "progress": False, "music": False, "hook": "full"}
@@ -746,7 +766,8 @@ def job_from_watch(w, user, video):
     """Задача нарезки для нового видео канала — с настройками автопилота и бренд-кита клиента."""
     st, b = w.settings or {}, user.brand or {}
     opts = {**WATCH_OPTS, "brand": bool(b.get("logo_key") or b.get("handle")),
-            "autopost": bool(st.get("autopost")) and user.instagram is not None, "watch_id": w.id}
+            "autopost": bool(st.get("autopost")) and user.instagram is not None, "watch_id": w.id,
+            "genre": st.get("genre") if st.get("genre") in ai.GENRES else None}
     return Job(user_id=user.id, source_type="youtube", source_url=video["url"].replace("/shorts/", "/watch?v="),
                source_name=(video["title"] or "YouTube")[:255], prompt=(st.get("prompt") or "")[:2000],
                clips_wanted=int(st.get("clips_wanted") or 5), clip_length=st.get("clip_length") or "auto",
