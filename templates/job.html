@@ -12,6 +12,7 @@
 
   {% if job.status not in ('done', 'failed') %}
   <div class="panel progress-panel" id="progress" data-url="{{ url_for('job_status', job_id=job.id) }}">
+    <div class="orb-wrap"><canvas class="orb" data-orb width="240" height="240" aria-hidden="true"></canvas><b class="orb-pct" id="orb-pct">{{ job.progress }}%</b></div>
     <ol class="pipeline">
       {% set order = ['queued','downloading','transcribing','selecting','rendering'] %}
       {% for st in order %}<li class="{{ 'on' if st == job.status else ('past' if order.index(job.status) > loop.index0 else '') }}" data-st="{{ st }}">{{ t('st_' ~ st) }}</li>{% endfor %}
@@ -54,7 +55,7 @@
       <div class="clip-media">
         <video controls preload="metadata" playsinline poster="{{ storage_url(c.thumb_key) }}" src="{{ storage_url(c.video_key) }}" class="ar-{{ job.aspect|replace(':', '-') }}"></video>
         <span class="rank">#{{ loop.index }}</span>
-        {% if busy %}<div class="veil"><span class="spinner" aria-hidden="true"></span>{{ t('rerendering') }}</div>{% endif %}
+        {% if busy %}<div class="veil"><canvas class="orb sm" data-orb data-light width="120" height="120" aria-hidden="true"></canvas>{{ t('rerendering') }}</div>{% endif %}
       </div>
       <div class="body">
         <div class="clip-head">

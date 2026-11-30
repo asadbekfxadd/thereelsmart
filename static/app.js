@@ -58,6 +58,7 @@
         if (!e.lengthComputable) return;
         const p = Math.round(e.loaded / e.total * 100);
         bar.firstElementChild.style.width = p + "%";
+        const upl = $("#upl"); if (upl) { upl.hidden = false; $("#upl-pct").textContent = p + "%"; const ic = $(".drop-ico"); if (ic) ic.hidden = true; }
         $("#submit").textContent = window.I18N.uploading + " " + p + "%";
       };
       xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(`upload ${xhr.status}`);
@@ -103,6 +104,7 @@
       try {
         const d = await (await fetch(prog.dataset.url, { credentials: "same-origin" })).json();
         $(".bar i", prog).style.width = d.progress + "%";
+        const op = $("#orb-pct"); if (op) op.textContent = d.progress + "%";
         const order = $$(".pipeline li", prog).map(li => li.dataset.st);
         $$(".pipeline li", prog).forEach((li, i) => {
           li.classList.toggle("on", li.dataset.st === d.status);
@@ -280,5 +282,39 @@
       const d = await res.json().catch(() => ({}));
       if (d.redirect) location.href = d.redirect; else { alert(d.error || res.statusText); btn.disabled = false; btn.textContent = old; }
     });
+  }
+
+  // --- «Шар из точек» вместо обычной загрузки: вращающаяся сфера на canvas ---
+  const orbs = $$("canvas[data-orb]");
+  if (orbs.length) {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const N = 420, pts = [];
+    for (let i = 0; i < N; i++) {  // точки равномерно по сфере (спираль Фибоначчи)
+      const y = 1 - (i + 0.5) * 2 / N, r = Math.sqrt(1 - y * y), a = i * 2.399963;
+      pts.push([Math.cos(a) * r, y, Math.sin(a) * r]);
+    }
+    const draw = (cv, t) => {
+      const ctx = cv.getContext("2d"), dpr = window.devicePixelRatio || 1;
+      const size = cv.clientWidth || cv.width;
+      if (cv.width !== Math.round(size * dpr)) { cv.width = cv.height = Math.round(size * dpr); }
+      const W = cv.width, R = W * 0.42, c = W / 2;
+      ctx.clearRect(0, 0, W, W);
+      const ry = t * 0.0006, rx = 0.42 + Math.sin(t * 0.0004) * 0.12;
+      const cy = Math.cos(ry), sy = Math.sin(ry), cx = Math.cos(rx), sx = Math.sin(rx);
+      const light = cv.hasAttribute("data-light");
+      for (const [x, y, z] of pts) {
+        const x1 = x * cy + z * sy, z1 = -x * sy + z * cy;          // вращение вокруг Y
+        const y2 = y * cx - z1 * sx, z2 = y * sx + z1 * cx;         // наклон вокруг X
+        const d = (z2 + 1) / 2;                                     // 0 — сзади, 1 — спереди
+        const wave = 0.5 + 0.5 * Math.sin(t * 0.004 + y * 6 + x * 3);
+        const rad = (0.6 + d * 1.9) * dpr * (W / 240 / dpr) * 1.6 * (0.8 + wave * 0.35);
+        ctx.globalAlpha = 0.12 + d * 0.88;
+        ctx.fillStyle = light ? (wave > 0.7 ? "#FFE500" : "#FFFFFF") : (wave > 0.72 ? "#0FB5AE" : "#1F4FD8");
+        ctx.beginPath(); ctx.arc(c + x1 * R, c + y2 * R, rad, 0, 6.2832); ctx.fill();
+      }
+      ctx.globalAlpha = 1;
+    };
+    const loop = t => { orbs.forEach(cv => { if (cv.offsetParent !== null) draw(cv, t); }); if (!still) requestAnimationFrame(loop); };
+    requestAnimationFrame(loop);
   }
 })();
