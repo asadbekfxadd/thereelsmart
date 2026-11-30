@@ -92,6 +92,7 @@ def claim_job():
 
 
 # ===================== общий монтаж одного клипа =====================
+PROMO_ENABLED = os.getenv("PROMO_ENABLED", "1") not in ("0", "false", "off")
 PROMO_SITE = os.getenv("PROMO_SITE") or re.sub(r"^https?://(www\.)?", "", BASE_URL).split("/")[0]
 
 
@@ -110,7 +111,7 @@ class Ctx:
         self.music = self._asset(brand.get("music_key"), "music")
         self._faces = {}
         # реклама TheReelSmart — только в клипах бесплатного тарифа (админам не ставим)
-        is_free = not user.plan_active and (user.email or "").lower() not in ADMIN_EMAILS
+        is_free = PROMO_ENABLED and not user.plan_active and (user.email or "").lower() not in ADMIN_EMAILS
         self.promo = {"lang": user.lang or "uz", "site": PROMO_SITE} if is_free else None
 
     def _asset(self, key, name):

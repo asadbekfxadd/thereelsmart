@@ -17,7 +17,7 @@ STORE = tempfile.mkdtemp(prefix="rs_store_")
 os.environ.update(
     DATABASE_URL=os.getenv("TEST_DATABASE_URL", "postgresql://postgres@/reelsmart_test?host=/tmp&port=5433"),
     LOCAL_STORAGE_DIR=STORE, WORK_DIR=tempfile.mkdtemp(prefix="rs_work_"), SECRET_KEY="test",
-    ADMIN_EMAILS="admin@test.uz", BASE_URL="http://localhost:5000",
+    ADMIN_EMAILS="admin@test.uz", PROMO_ENABLED="0", BASE_URL="http://localhost:5000",
     PAYME_MERCHANT_ID="m123", PAYME_KEY="paymekey", CLICK_SERVICE_ID="111", CLICK_MERCHANT_ID="222",
     CLICK_SECRET_KEY="clicksecret", IG_APP_ID="igapp", IG_APP_SECRET="igsecret",
     ANTHROPIC_API_KEY="x", TRANSCRIBE_API_KEY="x", CARD_NUMBER="8600 1234 5678 9012", CARD_HOLDER="ASADBEK B.",

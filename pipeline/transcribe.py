@@ -27,7 +27,13 @@ def extract_audio(src, out_path, start=0.0, duration=None):
     return out_path
 
 
+# Подсказка Whisper: узбекский латиницей с правильными oʻ/gʻ и пунктуацией — меньше кириллицы и «турецкого»
+UZ_PROMPT = "Assalomu alaykum! Bugun sizlarga o'zbek tilida gapirib beraman: g'oya, o'g'il, ta'lim, ma'lumot."
+
+
 def _call_api(audio_path, language=None, prompt=None):
+    if language == "uz":
+        prompt = f"{UZ_PROMPT} {prompt}" if prompt else UZ_PROMPT
     if not TRANSCRIBE_API_KEY:
         raise TranscribeError("Не задан TRANSCRIBE_API_KEY (Groq или OpenAI)")
     data = [("model", TRANSCRIBE_MODEL), ("response_format", "verbose_json"),

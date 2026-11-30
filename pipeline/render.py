@@ -897,7 +897,9 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     if promo:
         with open(os.path.join(workdir, promo_name), "w", encoding="utf-8") as f:
             f.write(promo_ass(promo, total, aspect))
-        graph.append(f"[{vlast}]tpad=stop_mode=clone:stop_duration={outro:.3f}[vpad]")
+        # концовка: застывший последний кадр плавно размывается, поверх — затемнение и призыв (promo_ass)
+        graph.append(f"[{vlast}]tpad=stop_mode=clone:stop_duration={outro:.3f},"
+                     f"boxblur=luma_radius=24:luma_power=2:enable='gte(t,{total:.3f})'[vpad]")
         vlast = "vpad"
         graph.append(f"[{vlast}]ass={ass_name}{fonts}[vs]")
         graph.append(f"[vs]ass={promo_name}{fonts}[v]")
@@ -956,7 +958,7 @@ PROMO_OUTRO = 2.5  # секунд рекламной концовки
 PROMO_TEXT = {
     "ru": {"badge": "Сделано в {site}", "q": "Хочешь такие видосы?",
            "cta": "Залетай и не парься —\\Nмы всё сделаем за тебя"},
-    "uz": {"badge": "{site} da tayyorlangan", "q": "Shunday videolar kerakmi?",
+    "uz": {"badge": "Tayyorlandi: {site}", "q": "Shunday videolar kerakmi?",
            "cta": "Kel, bosh qotirma —\\Nhammasini biz qilib beramiz"},
 }
 

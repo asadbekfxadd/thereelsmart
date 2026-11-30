@@ -7,6 +7,7 @@
       <li>{{ t('plan_includes_minutes', n=free_minutes) }}</li>
       <li>{{ t('plan_includes_subs') }}</li>
       <li>{{ t('plan_includes_ig') }}</li>
+      <li class="muted">{{ t('plan_with_promo') }}</li>
     </ul>
     {% if not user %}<a class="btn ghost" href="{{ url_for('register') }}">{{ t('hero_cta') }}</a>{% endif %}
   </div>
@@ -20,6 +21,7 @@
       <li>{{ t('plan_includes_subs') }}</li>
       <li>{{ t('plan_includes_ig') }}</li>
       <li>{{ t('plan_rollover') }}</li>
+      <li><b>{{ t('plan_no_promo') }}</b></li>
     </ul>
     {% if user %}
       <div class="pay">

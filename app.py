@@ -265,6 +265,24 @@ def register():
     return render_template("auth.html", mode="register", error=error)
 
 
+_LOGIN_FAILS: dict[str, list[float]] = {}
+LOGIN_MAX_FAILS, LOGIN_WINDOW = 10, 15 * 60
+
+
+def _client_ip():
+    return (request.headers.get("X-Forwarded-For") or request.remote_addr or "").split(",")[0].strip()
+
+
+def _login_blocked(key):
+    now = datetime.now().timestamp()
+    fails = [x for x in _LOGIN_FAILS.get(key, []) if now - x < LOGIN_WINDOW]
+    _LOGIN_FAILS[key] = fails
+    if len(_LOGIN_FAILS) > 5000:  # не даём словарю разрастись
+        for k in list(_LOGIN_FAILS)[:2500]:
+            _LOGIN_FAILS.pop(k, None)
+    return len(fails) >= LOGIN_MAX_FAILS
+
+
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if g.user:
@@ -272,8 +290,15 @@ def login():
     error = None
     if request.method == "POST":
         email = (request.form.get("email") or "").strip().lower()
+        keys = (f"ip:{_client_ip()}", f"em:{email}")
+        if any(_login_blocked(k) for k in keys):  # защита от подбора пароля
+            return render_template("auth.html", mode="login", error=t("err_login_limit")), 429
         user = g.db.scalar(select(User).where(User.email == email))
-        if user and not user.is_blocked and check_password_hash(user.password_hash, request.form.get("password") or ""):
+        ok = user and not user.is_blocked and check_password_hash(user.password_hash, request.form.get("password") or "")
+        if not ok:
+            for k in keys:
+                _LOGIN_FAILS.setdefault(k, []).append(datetime.now().timestamp())
+        if ok:
             session.clear()
             session["uid"], session["lang"] = user.id, user.lang
             session.permanent = True
