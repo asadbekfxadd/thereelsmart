@@ -56,10 +56,13 @@ def transcript_lines(segments, max_chars=300_000):
 
 
 SELECT_SYSTEM = (
-    "You are a senior short-form video editor who cuts long videos into viral Instagram Reels for creators in "
-    "Uzbekistan. You pick self-contained moments with a strong hook in the first 3 seconds (a bold claim, a "
-    "question, a number, a conflict or a surprising fact), a clear payoff, and no dangling context. Never cut "
-    "mid-sentence. You only use timestamps that exist in the transcript."
+    "You are the head editor of a top SMM agency that cuts long videos into viral Instagram Reels for creators in "
+    "Uzbekistan. You think like a viewer scrolling at speed: a clip must grab in the first 1-3 seconds (a bold "
+    "claim, a question, a number, a conflict, a surprising fact or strong emotion), keep a promise in seconds 3-5, "
+    "deliver a clear payoff, and end on a strong line that makes people rewatch, save or share. Every clip must "
+    "leave an impression: emotion, insight or laughter, never a flat lecture. Clips are self-contained: no "
+    "dangling 'as I said', no missing context, never cut mid-sentence, never start on warm-up words like "
+    "'well', 'so', 'ну', 'вот', 'xullas', 'endi'. You only use timestamps that exist in the transcript."
 )
 
 
@@ -91,10 +94,14 @@ For each clip write, in {lang}:
 - "caption": an Instagram caption of 1-3 short sentences that makes people watch and follow, ending with a call to action
 - "hashtags": 5-8 relevant hashtags without the # sign (mix broad and niche, Uzbek/Russian audience)
 - "reason": one sentence on why this moment will work (for the creator)
-- "keywords": 2-6 single words copied exactly as spoken in the clip that deserve highlighting in captions (numbers, names, strong words)
+- "keywords": 2-6 single words copied exactly as spoken in the clip that deserve highlighting in captions and a punch-in zoom (numbers, names, strong emotional words)
+- "teaser_start", "teaser_end": if the strongest, most gripping line of the clip is NOT at its very beginning, the start and end (seconds, from the transcript, 1-4 seconds long, at least 3 seconds after the clip start) of that line, to be shown first as a cold-open teaser; use null for both if the clip already opens with its best line
+- "emojis": 2-4 objects {{"word": a single word copied exactly as spoken in the clip, "emoji": one fitting emoji}} for the most emotional or concrete moments (money 💰, fire 🔥, idea 💡, warning ⚠️, laugh 😂, heart ❤️, goal 🎯)
+
+Start each clip exactly at the first word of its hook sentence, and end it right after the payoff sentence.
 
 Reply with JSON only:
-{{"clips": [{{"start": 12.3, "end": 48.9, "score": 87, "hook": 90, "flow": 80, "value": 85, "trend": 70, "title": "...", "caption": "...", "hashtags": ["..."], "reason": "...", "keywords": ["..."]}}]}}"""
+{{"clips": [{{"start": 12.3, "end": 48.9, "score": 87, "hook": 90, "flow": 80, "value": 85, "trend": 70, "title": "...", "caption": "...", "hashtags": ["..."], "reason": "...", "keywords": ["..."], "teaser_start": 30.1, "teaser_end": 33.0, "emojis": [{{"word": "...", "emoji": "🔥"}}]}}]}}"""
     data = _json(claude(prompt, system=SELECT_SYSTEM, max_tokens=6000))
     clips = data.get("clips", data) if isinstance(data, dict) else data
     return [c for c in clips if isinstance(c, dict)]

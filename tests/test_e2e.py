@@ -87,7 +87,8 @@ def fake_select(segments, prompt, n, length, duration, out_lang):
     return [
         {"start": segments[0]["start"] + 0.2, "end": segments[6]["end"] - 0.1, "score": 91,
          "title": "Jamoa — biznesning yuragi", "caption": "Eng muhim narsa — odamlar.", "hashtags": ["biznes", "#jamoa"],
-         "hook": 95, "flow": 80, "value": 88, "trend": 70, "reason": "Kuchli boshlanish", "keywords": ["Jamoa", "odamlar."]},
+         "hook": 95, "flow": 80, "value": 88, "trend": 70, "reason": "Kuchli boshlanish", "keywords": ["Jamoa", "odamlar."],
+         "emojis": [{"word": "jamoa", "emoji": "🔥"}]},
         {"start": segments[8]["start"], "end": segments[14]["end"], "score": 77, "title": "Xatolardan qo'rqmang",
          "caption": "Xato — bu o'sish.", "hashtags": ["motivatsiya"]},
         {"start": segments[9]["start"] + 1, "end": segments[13]["end"], "score": 60, "title": "overlap",
@@ -564,6 +565,7 @@ r = postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.c
                     "clips_wanted": "1", "clip_length": "medium", "aspect": "4:5", "layout": "face",
                     "caption_style": "neon", "hook": "intro", "jumpcuts": "1", "fillers": "1", "zoom": "1",
                     "progress": "1", "audio": "1", "brand": "1", "music": "1", "range_start": "0:05",
+                    "teaser": "1", "sfx": "1", "emoji": "1", "color": "1",
                     "range_end": "1:05"}, headers={"Accept": "application/json"})
 BJ = int(r.get_json()["redirect"].rsplit("/", 1)[1])
 run_worker()
@@ -579,6 +581,9 @@ with models.Session() as s:
     info = source.probe(os.path.join(STORE, c.video_key))
     check(info["width"] == 1080 and info["height"] == 1350, f"формат 4:5 {info}")
     check(info["duration"] < (c.end - c.start) - 3, f"паузы и паразиты вырезаны: {info['duration']:.1f} < {c.end - c.start:.1f}")
+    check(j.options["teaser"] and j.options["sfx"] and j.options["emoji"] and j.options["color"],
+          "приёмы монтажёров включены")
+    check(c.details.get("emojis") == [{"word": "jamoa", "emoji": "🔥"}], "эмодзи от AI сохранены для перемонтажа")
     check(os.path.exists(os.path.join(STORE, c.cover_key)), "обложка Reels сохранена")
     check(j.source_store_key == f"sources/{BJ}.mp4" and os.path.exists(os.path.join(STORE, j.source_store_key)),
           "фрагмент сохранён для перемонтажа")

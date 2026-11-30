@@ -109,7 +109,12 @@
 
     <div class="panel">
       <h2 class="step-h"><span>4</span>{{ t('step_magic') }}</h2>
+      <p class="hint" style="margin:-8px 0 14px">{{ t('magic_d') }}</p>
       <div class="switches">
+        {{ switch('teaser', t('opt_teaser'), t('opt_teaser_d'), True) }}
+        {{ switch('sfx', t('opt_sfx'), t('opt_sfx_d'), True) }}
+        {{ switch('emoji', t('opt_emoji'), t('opt_emoji_d'), True) }}
+        {{ switch('color', t('opt_color'), t('opt_color_d'), True) }}
         {{ switch('jumpcuts', t('opt_jumpcuts'), t('opt_jumpcuts_d'), True) }}
         {{ switch('fillers', t('opt_fillers'), t('opt_fillers_d'), True) }}
         {{ switch('zoom', t('opt_zoom'), t('opt_zoom_d'), True) }}

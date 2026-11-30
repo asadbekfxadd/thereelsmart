@@ -48,7 +48,8 @@ RECEIPT_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".pdf"}
 LOGO_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 MUSIC_EXT = {".mp3", ".m4a", ".wav", ".aac", ".ogg"}
 LAYOUTS = ("face", "blur", "crop")
-OPTION_FLAGS = ("jumpcuts", "fillers", "zoom", "progress", "audio", "music", "brand")
+OPTION_FLAGS = ("teaser", "jumpcuts", "fillers", "zoom", "sfx", "emoji", "color", "audio", "progress", "music",
+                "brand")
 PROMPT_PRESETS = ("viral", "tips", "story", "funny", "sales", "quotes")
 HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 

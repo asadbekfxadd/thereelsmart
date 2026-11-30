@@ -23,14 +23,15 @@ import storage
 from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
-from pipeline import ai, instagram, render, source, transcribe
+from pipeline import ai, director, instagram, render, source, transcribe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
 
 PROCESSING = ("downloading", "transcribing", "selecting", "rendering")
 DEFAULT_OPTIONS = {"jumpcuts": False, "fillers": False, "zoom": False, "progress": False, "audio": False,
-                   "music": False, "brand": False, "hook": "full"}
+                   "music": False, "brand": False, "hook": "full", "teaser": False, "sfx": False, "emoji": False,
+                   "color": False}
 
 
 class UserError(Exception):
@@ -134,8 +135,18 @@ def render_one(ctx: Ctx, c: dict, name: str):
             if v.get("text"):
                 words[i]["word"] = str(v["text"])[:60]
 
+    details = c.get("details") or {}
+    if "start" not in edits:  # клиент не двигал границы — режиссёр убирает «ну/вот» и дотягивает до точки
+        start, end = director.tidy_bounds(words, start, end)
+        end = min(duration, end)
+    teaser = None
+    if o.get("teaser") and not edits.get("no_teaser"):
+        teaser = director.pick_teaser(words, start, end, details.get("teaser"))
+    kws = {render._norm(x) for x in (c.get("keywords") or [])}
+    emphasis = {i for i, w in enumerate(words) if start <= w["start"] < end and render._norm(w["word"]) in kws}
     pieces, kept = render.plan_pieces(words, start, end, jumpcuts=o["jumpcuts"], fillers=o["fillers"],
-                                      deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"])
+                                      deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"],
+                                      emphasis=emphasis, teaser=teaser)
     layout = ctx.layout
     if layout == "face":
         faces = render.detect_faces(ctx.src, start, end, ctx.info["width"], ctx.info["height"])
@@ -156,10 +167,24 @@ def render_one(ctx: Ctx, c: dict, name: str):
                            handle=ctx.handle if o["brand"] else "", words_in_clip_time=True, duration=total,
                            logo=bool(ctx.logo and o["brand"]))
     out = os.path.join(ctx.work, f"{name}.mp4")
+    emojis = []
+    if o.get("emoji") and not translated:
+        size = int(render.frame_size(ctx.aspect)[0] * 0.13)
+        x, y = render.emoji_pos(ctx.aspect, layout, ctx.info["width"], ctx.info["height"], style, size)
+        for n, (ea, eb, em) in enumerate(director.emoji_moments(kept, details.get("emojis"))):
+            png = director.emoji_png(em, size, os.path.join(ctx.work, f"{name}_e{n}.png"))
+            if png:
+                emojis.append((ea, min(eb, total), png, x, y))
+    sfx = None
+    if o.get("sfx"):
+        title_on = bool(title) and (o.get("hook") or "full") != "off"
+        sfx = director.sfx_track(director.sfx_events(pieces, title_on, [e[0] for e in emojis]), total,
+                                 os.path.join(ctx.work, f"{name}_sfx.wav"))
     render.render_clip(ctx.src, out, start, end, ass, layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
                        src_w=ctx.info["width"], src_h=ctx.info["height"], progress=o["progress"],
                        progress_color=(ctx.brand_color or "#FFE500"), audio=o["audio"],
-                       music_path=ctx.music if o["music"] else None, logo_path=ctx.logo if o["brand"] else None)
+                       music_path=ctx.music if o["music"] else None, logo_path=ctx.logo if o["brand"] else None,
+                       color=o.get("color"), sfx_path=sfx, emojis=emojis)
     at = min(1.5, total / 3)
     thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
     cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))
@@ -249,7 +274,7 @@ def process_job(job_id):
         set_status(job_id, "rendering", 50)
         ctx = Ctx(src, info, tr, job, user, work)
         for i, c in enumerate(clips):
-            out, thumb, cover, _, _ = render_one(ctx, c, f"clip_{i + 1}")
+            out, thumb, cover, c["start"], c["end"] = render_one(ctx, c, f"clip_{i + 1}")
             vkey, tkey, ckey = (f"jobs/{job_id}/clip_{i + 1}.mp4", f"jobs/{job_id}/clip_{i + 1}.jpg",
                                 f"jobs/{job_id}/clip_{i + 1}_cover.jpg")
             storage.put_file(out, vkey, "video/mp4")
@@ -311,6 +336,7 @@ def rerender_clip(clip_id):
         job = clip.job
         user = s.get(User, job.user_id)
         spec = {"start": clip.start, "end": clip.end, "title": clip.title, "keywords": clip.keywords,
+                "details": dict(clip.details or {}),
                 "edits": dict(clip.edits or {})}
         old = (clip.video_key, clip.thumb_key, clip.cover_key)
         version = (clip.version or 1) + 1

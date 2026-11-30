@@ -1,7 +1,7 @@
 FROM python:3.12-slim
 
 # ffmpeg с libass (субтитры) и шрифты с кириллицей и узбекской латиницей
-RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-montserrat fonts-noto-core fontconfig \
+RUN apt-get update && apt-get install -y --no-install-recommends ffmpeg fonts-montserrat fonts-noto-core fonts-noto-color-emoji fontconfig \
     && fc-cache -f && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

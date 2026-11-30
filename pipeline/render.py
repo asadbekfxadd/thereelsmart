@@ -118,12 +118,18 @@ def normalize_clips(raw, words, segments, duration, lo, hi, n):
             except (TypeError, ValueError):
                 det[k] = 0
         det["reason"] = str(c.get("reason") or "")[:400]
+        if c.get("teaser_start") is not None and c.get("teaser_end") is not None:
+            det["teaser"] = [c.get("teaser_start"), c.get("teaser_end")]
+        em = [e for e in (c.get("emojis") or []) if isinstance(e, dict) and e.get("word") and e.get("emoji")]
+        if em:
+            det["emojis"] = [{"word": str(e["word"])[:40], "emoji": str(e["emoji"])[:8]} for e in em[:6]]
         out.append({**c, "start": round(s, 2), "end": round(min(e, duration), 2),
                     "score": int(max(0, min(100, int(c.get("score") or 50)))),
                     "title": str(c.get("title") or "")[:120], "caption": str(c.get("caption") or "")[:1500],
                     "hashtags": [str(h).lstrip("#").replace(" ", "")[:40] for h in (c.get("hashtags") or [])][:10],
                     "keywords": [_norm(k) for k in (c.get("keywords") or []) if _norm(k)][:12],
-                    "details": det if any(det[k] for k in ("hook", "flow", "value", "trend")) or det["reason"] else {}})
+                    "details": det if any(det.get(k) for k in ("hook", "flow", "value", "trend", "reason", "teaser",
+                                                                "emojis")) else {}})
     out.sort(key=lambda c: -c["score"])
     picked = []
     for c in out:
@@ -141,7 +147,7 @@ def _q(t):
 
 
 def plan_pieces(words, start, end, *, jumpcuts=False, fillers=False, deleted=(), zoom=False, segments=None,
-                max_gap=0.55, pad=0.12):
+                max_gap=0.55, pad=0.12, emphasis=(), teaser=None, rhythm=4.0):
     """→ (pieces, kept_words). pieces: [{a, b, o, zoom, gap_before}] — a/b в секундах исходника, o — начало
     куска в готовом клипе. kept_words — слова клипа с временем готового клипа и индексом в расшифровке."""
     deleted = set(deleted or ())
@@ -176,32 +182,66 @@ def plan_pieces(words, start, end, *, jumpcuts=False, fillers=False, deleted=(),
         if not intervals:
             intervals = [(start, end)]
 
-    # punch-in зум: чередуем 100% / 112% на каждой склейке; без джамп-катов — режем по фразам
+    # Ритм как у монтажёров: что-то меняется в кадре каждые ~3–5 секунд (punch-in зум на склейке),
+    # а на ключевом слове — резкий наезд. Без джамп-катов режем по фразам и по словам.
+    emph_t = []
     if zoom:
-        split = []
+        starts = [w["start"] for _, w in keep_words]
+        emph_t = sorted(w["start"] for i, w in keep_words if i in set(emphasis))
         bounds = sorted({s["start"] for s in (segments or []) if start + 2 < s["start"] < end - 2})
+        split = []
         for a, b in intervals:
-            cuts = [t for t in bounds if a + 2.5 < t < b - 2.5]
-            last = a
+            cuts = sorted(set([t for t in bounds if a + 2.5 < t < b - 2.5] +
+                              [t for t in emph_t if a + 1.2 < t < b - 1.2]))
+            last, pts = a, []
             for t in cuts:
-                if t - last >= 2.5:
-                    split.append((last, t))
+                if t - last >= 1.2:
+                    pts.append(t)
                     last = t
-            split.append((last, b))
+            # длинные куски без смены картинки — делим по ближайшему слову каждые ~rhythm секунд
+            seg_bounds = [a] + pts + [b]
+            final = []
+            for x, y in zip(seg_bounds, seg_bounds[1:]):
+                cur = x
+                while y - cur > rhythm + 1.5:
+                    target = cur + rhythm
+                    cand = [t for t in starts if cur + rhythm - 1 <= t <= cur + rhythm + 1 and t < y - 1.5]
+                    t = min(cand, key=lambda v: abs(v - target)) if cand else target
+                    final.append((cur, t))
+                    cur = t
+                final.append((cur, y))
+            split.extend(final)
         intervals = split
 
-    pieces, o, prev_b = [], 0.0, None
-    for k, (a, b) in enumerate(intervals):
+    pieces, o, prev_b, k = [], 0.0, None, 0
+    if teaser:  # «холодное открытие»: самая сильная фраза клипа — в самом начале, потом клип с начала
+        ta, tb = _q(teaser[0]), _q(teaser[1])
+        if tb - ta >= 1.0:
+            pieces.append({"a": ta, "b": tb, "o": 0.0, "zoom": 1.15 if zoom else 1.0, "gap_before": False,
+                           "teaser": True})
+            o = tb - ta
+    for a, b in intervals:
         a, b = _q(a), _q(b)
         if b - a < 1 / FPS * 3:
             continue
-        pieces.append({"a": a, "b": b, "o": round(o, 4), "zoom": 1.12 if zoom and k % 2 else 1.0,
-                       "gap_before": prev_b is not None and a - prev_b > 0.02})
+        z = 1.0
+        if zoom:
+            z = 1.2 if any(abs(a - t) < 0.15 for t in emph_t) else (1.12 if k % 2 else 1.0)
+        pieces.append({"a": a, "b": b, "o": round(o, 4), "zoom": z,
+                       "gap_before": bool(pieces) and (prev_b is None or a - prev_b > 0.02)})
         o += b - a
         prev_b = b
+        k += 1
+    main = [p for p in pieces if not p.get("teaser")]
     kept = []
+    for tp in (p for p in pieces if p.get("teaser")):
+        for i, w in keep_words:
+            if w["end"] > tp["a"] and w["start"] < tp["b"]:
+                s_out, e_out = map_time([tp], w["start"]), map_time([tp], w["end"], end_side=True)
+                if e_out - s_out > 0.02:
+                    kept.append({"word": w["word"], "start": s_out, "end": e_out, "idx": i, "teaser": True})
     for i, w in keep_words:
-        s_out, e_out = map_time(pieces, w["start"]), map_time(pieces, w["end"], end_side=True)
+        s_out, e_out = map_time(main, w["start"]), map_time(main, w["end"], end_side=True)
         if e_out - s_out > 0.02:
             kept.append({"word": w["word"], "start": s_out, "end": e_out, "idx": i})
     return pieces, kept
@@ -607,7 +647,7 @@ def _even(x):
     return max(2, int(round(x / 2)) * 2)
 
 
-def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0):
+def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=False):
     """Фильтр кадрирования одного куска под формат out_w×out_h."""
     aspect = next((a for a, wh in ASPECTS.items() if wh == (out_w, out_h)), "9:16")
     fy = FG_Y.get(aspect, 0.5)
@@ -627,6 +667,8 @@ def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0):
              f"[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
     if zoom and zoom > 1.0:
         f += f",scale={_even(out_w * zoom)}:{_even(out_h * zoom)},crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42"
+    if color:  # лёгкая цветокоррекция: сочнее и резче, без «инстаграм-фильтра»
+        f += ",eq=contrast=1.06:saturation=1.12:brightness=0.005,unsharp=5:5:0.35:5:5:0"
     return f + f",setsar=1,fps={FPS},format=yuv420p"
 
 
@@ -639,8 +681,9 @@ def _run(cmd, cwd=None, timeout=1800):
 
 def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=None, *, pieces=None,
                 aspect="9:16", src_w=0, src_h=0, progress=False, progress_color="FFE500", audio=False,
-                music_path=None, logo_path=None):
-    """Собирает готовый клип. pieces — план из plan_pieces (без него — один кусок start..end)."""
+                music_path=None, logo_path=None, color=False, sfx_path=None, emojis=()):
+    """Собирает готовый клип. pieces — план из plan_pieces (без него — один кусок start..end).
+    emojis — [(t_start, t_end, png, x, y)]; sfx_path — дорожка звуковых эффектов (wav)."""
     os.makedirs(workdir, exist_ok=True)
     out_w, out_h = frame_size(aspect)
     if not pieces:
@@ -651,7 +694,7 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     for n, p in enumerate(pieces):
         piece = os.path.join(workdir, f"piece_{tag}_{n}.mkv")
         d = p["b"] - p["a"]
-        vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0))
+        vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0), color=color)
         af = "aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
         if p.get("gap_before") or (n + 1 < len(pieces) and pieces[n + 1].get("gap_before")):
             af += f",afade=t=in:d=0.012,afade=t=out:st={max(0.0, d - 0.015):.3f}:d=0.015"
@@ -692,6 +735,14 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         graph.append(f"[{vlast}][lg]overlay=W-w-{int(out_w * 0.06)}:{top}[v2]")
         vlast = "v2"
         idx += 1
+    for n, (ea, eb, png, ex, ey) in enumerate(e for e in emojis if os.path.exists(e[2])):
+        inputs += ["-loop", "1", "-t", f"{total:.3f}", "-i", png]
+        fo = max(ea + 0.05, eb - 0.18)
+        graph.append(f"[{idx}:v]format=rgba,fade=t=in:st={ea:.2f}:d=0.12:alpha=1,"
+                     f"fade=t=out:st={fo:.2f}:d=0.18:alpha=1[em{n}]")
+        graph.append(f"[{vlast}][em{n}]overlay={ex}:{ey}:enable='between(t,{ea:.2f},{eb:.2f})'[ve{n}]")
+        vlast = f"ve{n}"
+        idx += 1
     graph.append(f"[{vlast}]ass={ass_name}{fonts}[v]")
     alast = "0:a"
     if music_path and os.path.exists(music_path):
@@ -704,7 +755,15 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         alast = "am"
         idx += 1
     achain = "highpass=f=70,afftdn=nf=-25,loudnorm=I=-14:TP=-1.5:LRA=11," if audio else ""
-    graph.append(f"[{alast}]{achain}aresample=44100[a]")
+    fade = f"afade=t=out:st={max(0.0, total - 0.25):.3f}:d=0.25,"  # без щелчка в конце
+    if sfx_path and os.path.exists(sfx_path):
+        inputs += ["-i", sfx_path]
+        graph.append(f"[{alast}]{achain}aresample=44100,aformat=channel_layouts=stereo[vx]")
+        graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[fx]")
+        graph.append(f"[vx][fx]amix=inputs=2:duration=first:normalize=0,{fade}alimiter=limit=0.95[a]")
+        idx += 1
+    else:
+        graph.append(f"[{alast}]{achain}{fade}aresample=44100[a]")
     cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph),
            "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
            "-c:v", "libx264", "-preset", os.getenv("X264_PRESET", "veryfast"), "-crf", "20", "-pix_fmt", "yuv420p",
@@ -726,6 +785,17 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     if not os.path.exists(out_path):
         raise RenderError("ffmpeg: нет файла")
     return out_path
+
+
+def emoji_pos(aspect, layout, src_w, src_h, style, size):
+    """Где ставить эмодзи: по центру, сразу над строкой субтитров. → (x, y) левого верхнего угла."""
+    out_w, out_h = frame_size(aspect)
+    st = STYLES.get(style) or STYLES["karaoke"]
+    k = out_w / 1080 if out_w < out_h else out_h / 1920 * 1.25
+    fs = int(st["size"] * k)
+    area = safe_area(aspect, layout, src_w, src_h, fs, 1)
+    y = area["bottom"] - fs * 1.25 - size - int(out_h * 0.012)
+    return (out_w - size) // 2, int(max(area["top"] + out_h * 0.1, y))
 
 
 def thumbnail(video, out_path, at=1.0):
