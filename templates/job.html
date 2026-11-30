@@ -35,7 +35,7 @@
   {% if job.clips %}
   <div class="toolbar panel">
     <a class="btn small" href="{{ url_for('job_zip', job_id=job.id) }}">{{ t('download_all') }}</a>
-    {% if ig %}
+    {% if user.can_publish %}
     <details class="inline-pop">
       <summary class="btn ghost small">{{ t('schedule_all') }}</summary>
       <form method="post" action="{{ url_for('schedule_all', job_id=job.id) }}" class="pop">
@@ -56,7 +56,7 @@
   </div>
 
   <div class="clips">
-    {% for c in job.clips %}{% set post = posts.get(c.id) %}{% set busy = c.render_status in ('queued', 'rendering') %}
+    {% for c in job.clips %}{% set cposts = posts.get(c.id, {}) %}{% set busy = c.render_status in ('queued', 'rendering') %}
     <article class="clip{{ ' busy' if busy }}" id="clip-{{ c.id }}" {% if busy %}data-state="{{ url_for('clip_state', clip_id=c.id) }}"{% endif %}>
       <div class="clip-media">
         <video controls preload="metadata" playsinline poster="{{ storage_url(c.thumb_key) }}" src="{{ storage_url(c.video_key) }}" class="ar-{{ job.aspect|replace(':', '-') }}"></video>
@@ -95,27 +95,32 @@
             </div>
           </details>
         </div>
-        {% if post %}
-          <div class="post-state {{ post.status }}">
+        {% set pnames = {'instagram': 'Instagram', 'youtube': 'YouTube', 'tiktok': 'TikTok'} %}
+        {% for pf, post in cposts.items() %}
+          <div class="post-state {{ post.status }}"><b>{{ pnames[pf] }}:</b>
             {% if post.status == 'published' %}{{ t('post_published') }}{% if post.permalink %}: <a href="{{ post.permalink }}" target="_blank" rel="noopener">{{ t('open_post') }}</a>{% endif %}
               {% if post.insights %}<span class="ins">▶ {{ compact(post.insights.get('views') or post.insights.get('reach')) }} · ♥ {{ compact(post.insights.get('likes')) }}</span>{% endif %}
             {% elif post.status == 'failed' %}{{ t('post_failed') }}: {{ post.error }}
             {% else %}{{ t('post_queued') }}: {{ local(post.scheduled_at) }}{% endif %}
           </div>
-        {% endif %}
-        {% if not post or post.status == 'failed' %}
+        {% endfor %}
+        {% set ns = namespace(free=[]) %}
+        {% for pf in (['instagram'] if ig else []) + user.socials|map(attribute='platform')|list %}{% if pf not in cposts or cposts[pf].status == 'failed' %}{% set ns.free = ns.free + [pf] %}{% endif %}{% endfor %}
+        {% set free_pf = ns.free %}
+        {% if free_pf or not user.can_publish %}
         <details>
           <summary>{{ t('publish') }}</summary>
-          {% if ig %}
+          {% if user.can_publish %}
           <form method="post" action="{{ url_for('clip_publish', clip_id=c.id) }}" data-caption-from="cap-{{ c.id }}">
             <input type="hidden" name="csrf" value="{{ csrf }}">
             <input type="hidden" name="caption">
-            <button class="btn small">{{ t('publish_now') }} (@{{ ig.username }})</button>
+            <div class="row small" style="gap:12px;flex-wrap:wrap;margin:8px 0">{% for pf in free_pf %}<label class="row" style="gap:6px"><input type="checkbox" name="pf" value="{{ pf }}" checked> {{ pnames[pf] }}</label>{% endfor %}</div>
+            <button class="btn small">{{ t('publish_now') }}</button>
             <label class="small" for="when-{{ c.id }}">{{ t('publish_schedule') }}</label>
             <div class="row"><input id="when-{{ c.id }}" type="datetime-local" name="scheduled_at" style="flex:1"><button class="btn ghost small">{{ t('save') }}</button></div>
           </form>
           {% else %}
-          <p class="small" style="margin-top:10px"><a href="{{ url_for('settings') }}">{{ t('connect_ig_first') }}</a></p>
+          <p class="small" style="margin-top:10px"><a href="{{ url_for('settings') }}#platforms">{{ t('connect_ig_first') }}</a></p>
           {% endif %}
         </details>
         {% endif %}

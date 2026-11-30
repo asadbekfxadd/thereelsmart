@@ -715,3 +715,8 @@ input[type=file], audio, video, img, select, textarea, input { max-width: 100%; 
 }
 .st-dur { white-space: nowrap; }
 @media (max-width: 600px) { .st-name { display: none; } .st-top { gap: 10px; padding: 8px 12px; } .st-top .btn { padding: 10px 14px; font-size: .9rem; } .st-back { margin-right: auto; } }
+
+.plat-list { display: grid; gap: 8px; margin-top: 10px; }
+.plat { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid var(--line);
+  border-radius: 12px; padding: 12px 14px; }
+.plat form { margin: 0; }

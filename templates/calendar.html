@@ -31,7 +31,7 @@
   <h2 class="h2s">{{ t('upcoming') }}</h2>
   <ul class="plist">
     {% for p in upcoming %}
-    <li><img src="{{ storage_url(p.clip.thumb_key) }}" alt=""><div><b>{{ p.clip.title }}</b><div class="muted small">{{ local(p.scheduled_at) }} · {{ t('st_post_' ~ p.status) }}</div></div>
+    <li><img src="{{ storage_url(p.clip.thumb_key) }}" alt=""><div><b>{{ p.clip.title }}</b><div class="muted small">{{ {'instagram': 'Instagram', 'youtube': 'YouTube', 'tiktok': 'TikTok'}[p.platform or 'instagram'] }} · {{ local(p.scheduled_at) }} · {{ t('st_post_' ~ p.status) }}</div></div>
       {% if p.status == 'scheduled' %}<form method="post" action="{{ url_for('post_cancel', post_id=p.id) }}" data-confirm="{{ t('cancel_confirm') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('cancel') }}</button></form>{% endif %}
     </li>
     {% endfor %}
@@ -48,7 +48,7 @@
     <thead><tr><th>{{ t('clip') }}</th>{% for k in ['views','reach','likes','comments','shares','saved'] %}<th class="num {{ 'hide-m' if k not in ('views','likes') }}">{{ t('m_' ~ k) }}</th>{% endfor %}</tr></thead>
     <tbody>
     {% for p in published %}{% set i = p.insights or {} %}
-      <tr><td><a href="{{ p.permalink or url_for('job_page', job_id=p.clip.job_id) }}" target="_blank" rel="noopener">{{ p.clip.title or ('#' ~ p.id) }}</a><div class="muted small">{{ local(p.published_at or p.scheduled_at) }}</div></td>
+      <tr><td><a href="{{ p.permalink or url_for('job_page', job_id=p.clip.job_id) }}" target="_blank" rel="noopener">{{ p.clip.title or ('#' ~ p.id) }}</a><div class="muted small">{{ {'instagram': 'Instagram', 'youtube': 'YouTube', 'tiktok': 'TikTok'}[p.platform or 'instagram'] }} · {{ local(p.published_at or p.scheduled_at) }}</div></td>
       {% for k in ['views','reach','likes','comments','shares','saved'] %}<td class="num {{ 'hide-m' if k not in ('views','likes') }}">{{ compact(i.get(k, 0)) if i else '—' }}</td>{% endfor %}</tr>
     {% endfor %}
     </tbody>

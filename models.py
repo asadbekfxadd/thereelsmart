@@ -45,6 +45,15 @@ class User(Base):
 
     jobs: Mapped[list["Job"]] = relationship(back_populates="user", order_by="Job.id.desc()")
     instagram: Mapped["InstagramAccount | None"] = relationship(back_populates="user", uselist=False)
+    socials: Mapped[list["SocialAccount"]] = relationship(order_by="SocialAccount.id")
+
+    def social(self, platform):
+        return next((a for a in self.socials if a.platform == platform), None)
+
+    @property
+    def can_publish(self) -> bool:
+        """Подключена хоть одна площадка для автопубликации."""
+        return self.instagram is not None or bool(self.socials)
 
     @property
     def plan_active(self) -> bool:
@@ -141,6 +150,20 @@ class InstagramAccount(Base):
     user: Mapped[User] = relationship(back_populates="instagram")
 
 
+class SocialAccount(Base):
+    """YouTube / TikTok аккаунт клиента для автопубликации (Instagram — в InstagramAccount)."""
+    __tablename__ = "social_accounts"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    platform: Mapped[str] = mapped_column(String(12))             # youtube | tiktok
+    account_id: Mapped[str] = mapped_column(String(128), default="")
+    username: Mapped[str] = mapped_column(String(200), default="")
+    access_token: Mapped[str] = mapped_column(Text, default="")
+    refresh_token: Mapped[str] = mapped_column(Text, default="")
+    token_expires_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class Watch(Base):
     """Автопилот: слежение за YouTube-каналом — каждое новое видео само нарезается (и планируется в Instagram)."""
     __tablename__ = "watches"
@@ -164,6 +187,7 @@ class Post(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
     clip_id: Mapped[int] = mapped_column(ForeignKey("clips.id"))
+    platform: Mapped[str] = mapped_column(String(12), default="instagram", index=True)  # instagram | youtube | tiktok
     caption: Mapped[str] = mapped_column(Text, default="")
     scheduled_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, index=True)
     status: Mapped[str] = mapped_column(String(20), default="scheduled", index=True)

@@ -10,7 +10,7 @@
     <div class="field"><label>{{ t('watch_genre') }}</label><select name="genre"><option value="">{{ t('genre_none') }}</option>{% for g in genres %}<option value="{{ g }}" {{ 'selected' if g == st.get('genre') }}>{{ t('genre_' ~ g) }}</option>{% endfor %}</select></div>
     <div class="field"><label>{{ t('watch_style') }}</label><select name="caption_style">{% for v in styles %}<option value="{{ v }}" {{ 'selected' if v == (st.get('caption_style') or bk.get('style')) }}>{{ t('style_' ~ v) }}</option>{% endfor %}</select></div>
   </div>
-  {% if ig %}<label class="row small" style="gap:8px;margin:6px 0 12px"><input type="checkbox" name="autopost" value="1" {{ 'checked' if st.get('autopost') }}> {{ t('watch_autopost') }}</label>
+  {% if user.can_publish %}<label class="row small" style="gap:8px;margin:6px 0 12px"><input type="checkbox" name="autopost" value="1" {{ 'checked' if st.get('autopost') }}> {{ t('watch_autopost') }}</label>
   {% else %}<p class="muted small">{{ t('watch_no_ig') }}</p>{% endif %}
 {%- endmacro %}
 {% block title %}{{ t('settings_title') }} — {{ brand }}{% endblock %}
@@ -18,15 +18,32 @@
 <section class="page"><div class="wrap" style="max-width:860px">
   <div class="page-head"><h1>{{ t('settings_title') }}</h1></div>
 
-  <div class="panel" style="margin-bottom:20px">
-    <h3>{{ t('ig_title') }}</h3>
-    {% if ig %}
-      <p>{{ t('ig_connected', u=ig.username) }}</p>
-      <form method="post" action="{{ url_for('ig_disconnect') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+  <div class="panel" style="margin-bottom:20px" id="platforms">
+    <h3>{{ t('platforms_title') }}</h3>
+    <p class="muted small">{{ t('platforms_d') }}</p>
+    <div class="plat-list">
+      <div class="plat"><div><b>Instagram Reels</b>
+        <div class="muted small">{% if ig %}{{ t('ig_connected', u=ig.username) }}{% elif ig_ready %}{{ t('ig_need_business') }}{% else %}{{ t('ig_not_configured') }}{% endif %}</div></div>
+        {% if ig %}<form method="post" action="{{ url_for('ig_disconnect') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+        {% elif ig_ready %}<a class="btn small" href="{{ url_for('ig_connect') }}">{{ t('connect') }}</a>{% endif %}
+      </div>
+      {% for pf, name in [('youtube', 'YouTube Shorts'), ('tiktok', 'TikTok')] %}{% set acc = user.social(pf) %}
+      <div class="plat"><div><b>{{ name }}</b>
+        <div class="muted small">{% if acc %}{{ t('plat_connected', u=acc.username) }}{% elif social_ready[pf] %}{{ t('plat_' ~ pf ~ '_d') }}{% else %}{{ t('plat_not_configured') }}{% endif %}</div></div>
+        {% if acc %}<form method="post" action="{{ url_for('social_disconnect', platform=pf) }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+        {% elif social_ready[pf] %}<a class="btn small" href="{{ url_for('social_connect', platform=pf) }}">{{ t('connect') }}</a>{% endif %}
+      </div>
+      {% endfor %}
+    </div>
+    {% if user.can_publish %}
       {% set ap = bk.get('autopost') or {} %}
       <form method="post" action="{{ url_for('settings_autopost') }}" id="autopost" style="margin-top:22px;border-top:1px solid var(--line);padding-top:18px">
         <input type="hidden" name="csrf" value="{{ csrf }}">
         <label class="switch"><input type="checkbox" name="on" value="1" {{ 'checked' if ap.get('on') }}><span class="sw" aria-hidden="true"></span><span><b>{{ t('autopost') }}</b><span class="hint">{{ t('autopost_d') }}</span></span></label>
+        {% if user.socials %}<div class="row small" style="gap:14px;flex-wrap:wrap;margin:10px 0 0">
+          {% if ig %}<label class="row" style="gap:6px"><input type="checkbox" checked disabled> Instagram</label>{% endif %}
+          {% for a in user.socials %}<label class="row" style="gap:6px"><input type="checkbox" name="pf_{{ a.platform }}" value="1" {{ 'checked' if ap.get(a.platform, True) }}> {{ 'YouTube Shorts' if a.platform == 'youtube' else 'TikTok' }}</label>{% endfor %}
+        </div>{% endif %}
         <div class="grid3" style="margin-top:12px">
           <div class="field"><label for="ap-time">{{ t('post_time') }}</label><input id="ap-time" type="time" name="time" value="{{ ap.get('time') or '19:00' }}"></div>
           <div class="field"><label for="ap-every">{{ t('every_days') }}</label><select id="ap-every" name="every">{% for n in [1,2,3,7] %}<option value="{{ n }}" {{ 'selected' if n == (ap.get('every') or 1) }}>{{ t('every_' ~ n) }}</option>{% endfor %}</select></div>
@@ -34,14 +51,8 @@
         </div>
         <button class="btn small">{{ t('save') }}</button>
       </form>
-    {% elif ig_ready %}
-      <p class="muted">{{ t('ig_need_business') }}</p>
-      <a class="btn" href="{{ url_for('ig_connect') }}">{{ t('ig_connect') }}</a>
-    {% else %}
-      <p class="muted">{{ t('ig_not_configured') }}</p>
     {% endif %}
   </div>
-
   <div class="panel" style="margin-bottom:20px">
     <h3>{{ t('tg_title') }}</h3>
     {% if user.tg_chat_id %}

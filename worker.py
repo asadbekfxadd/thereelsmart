@@ -23,8 +23,8 @@ import notify
 import storage
 from config import ADMIN_EMAILS, BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
-from models import Clip, InstagramAccount, Job, Post, Session, User, Watch, init_db, utcnow
-from pipeline import ai, analysis, director, instagram, render, source, tracking, transcribe, vision, youtube_watch
+from models import Clip, InstagramAccount, Job, Post, Session, SocialAccount, User, Watch, init_db, utcnow
+from pipeline import ai, analysis, director, instagram, render, source, social, tracking, transcribe, vision, youtube_watch
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
@@ -600,10 +600,11 @@ def auto_schedule(job_id):
     with Session() as s:
         job = s.get(Job, job_id)
         user = s.get(User, job.user_id)
-        acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == user.id)).first()
-        if not acc:
-            return 0
         cfg = (user.brand or {}).get("autopost") or {}
+        platforms = (["instagram"] if user.instagram else []) + [
+            a.platform for a in user.socials if cfg.get(a.platform, True)]
+        if not platforms:
+            return 0
         every = max(1, min(14, int(cfg.get("every") or 1)))
         min_score = int(cfg.get("min_score") or 0)
         last = s.scalars(select(Post.scheduled_at).where(Post.user_id == user.id, Post.status == "scheduled")
@@ -611,7 +612,8 @@ def auto_schedule(job_id):
         busy = {p.clip_id for p in s.scalars(select(Post).where(Post.user_id == user.id)).all()}
         clips = [c for c in sorted(job.clips, key=lambda c: -c.score) if c.id not in busy and c.score >= min_score]
         for c, when in zip(clips, next_slots(len(clips), cfg.get("time"), every, last)):
-            s.add(Post(user_id=user.id, clip_id=c.id, caption=c.full_caption[:2200], scheduled_at=when))
+            for p in platforms:  # один клип — во все подключённые площадки в одно время
+                s.add(Post(user_id=user.id, clip_id=c.id, platform=p, caption=c.full_caption[:2200], scheduled_at=when))
         s.commit()
         return len(clips)
 
@@ -661,7 +663,8 @@ def _tell_user(user_id, key, **kw):
 def process_posts():
     now = utcnow()
     with Session() as s:
-        due = s.scalars(select(Post).where(Post.status == "scheduled", Post.scheduled_at <= now)
+        due = s.scalars(select(Post).where(Post.status == "scheduled", Post.scheduled_at <= now,
+                                           Post.platform == "instagram")
                         .order_by(Post.scheduled_at).limit(5).with_for_update(skip_locked=True)).all()
         for post in due:
             acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == post.user_id)).first()
@@ -683,7 +686,7 @@ def process_posts():
                 post.status, post.error = "failed", str(e)[:500]
         s.commit()
 
-        processing = s.scalars(select(Post).where(Post.status == "processing").limit(20)
+        processing = s.scalars(select(Post).where(Post.status == "processing", Post.platform == "instagram").limit(20)
                                .with_for_update(skip_locked=True)).all()
         done = []
         for post in processing:
@@ -707,13 +710,80 @@ def process_posts():
         _tell_user(uid, key, **kw)
 
 
+PLATFORM_NAME = {"instagram": "Instagram", "youtube": "YouTube Shorts", "tiktok": "TikTok"}
+
+
+def process_social_posts():
+    """Публикации в YouTube Shorts и TikTok: качаем готовый клип из хранилища и загружаем на площадку."""
+    now = utcnow()
+    done = []
+    with Session() as s:
+        due = s.scalars(select(Post).where(Post.status == "scheduled", Post.scheduled_at <= now,
+                                           Post.platform.in_(social.PLATFORMS))
+                        .order_by(Post.scheduled_at).limit(3).with_for_update(skip_locked=True)).all()
+        for post in due:
+            acc = s.scalars(select(SocialAccount).where(SocialAccount.user_id == post.user_id,
+                                                        SocialAccount.platform == post.platform)).first()
+            if post.clip.render_status in ("queued", "rendering"):
+                continue
+            post.attempts += 1
+            if not acc:
+                post.status, post.error = "failed", f"{PLATFORM_NAME[post.platform]} не подключён"
+                continue
+            tmp = tempfile.mkdtemp(prefix=f"post{post.id}_", dir=_workdir())
+            try:
+                token = social.ensure_token(acc)
+                path = storage.get_file(post.clip.video_key, os.path.join(tmp, "clip.mp4"))
+                if post.platform == "youtube":
+                    post.media_id, post.permalink = social.youtube_upload(token, path, post.clip.title, post.caption)
+                    post.status, post.published_at = "published", utcnow()
+                    done.append((post.user_id, "tg_post_published", {"url": post.permalink}))
+                else:
+                    post.container_id = social.tiktok_upload(token, path, post.clip.title, post.caption)
+                    post.status = "processing"
+            except (social.SocialError, OSError, Exception) as e:  # noqa: BLE001 — сеть/API: пробуем ещё пару раз
+                log.warning("post %s (%s): %s", post.id, post.platform, e)
+                if post.attempts >= 3 or isinstance(e, social.SocialError):
+                    post.status, post.error = "failed", str(e)[:500]
+                    done.append((post.user_id, "tg_post_failed", {"err": post.error}))
+                else:
+                    post.scheduled_at = utcnow() + timedelta(minutes=10)
+            finally:
+                shutil.rmtree(tmp, ignore_errors=True)
+            s.commit()
+
+        waiting = s.scalars(select(Post).where(Post.status == "processing", Post.platform == "tiktok").limit(20)
+                            .with_for_update(skip_locked=True)).all()
+        for post in waiting:
+            acc = s.scalars(select(SocialAccount).where(SocialAccount.user_id == post.user_id,
+                                                        SocialAccount.platform == "tiktok")).first()
+            try:
+                code, detail = social.tiktok_status(social.ensure_token(acc), post.container_id)
+            except (social.SocialError, AttributeError, Exception) as e:  # noqa: BLE001
+                post.attempts += 1
+                if post.attempts >= 8:
+                    post.status, post.error = "failed", str(e)[:500]
+                continue
+            if code in ("PUBLISH_COMPLETE", "SEND_TO_USER_INBOX"):
+                post.status, post.published_at = "published", utcnow()
+                post.media_id = detail or post.media_id
+                post.permalink = f"https://www.tiktok.com/video/{detail}" if detail else "https://www.tiktok.com/"
+                done.append((post.user_id, "tg_post_published", {"url": post.permalink}))
+            elif code == "FAILED":
+                post.status, post.error = "failed", f"TikTok: {detail or code}"[:500]
+                done.append((post.user_id, "tg_post_failed", {"err": post.error}))
+        s.commit()
+    for uid, key, kw in done:
+        _tell_user(uid, key, **kw)
+
+
 def refresh_insights():
     """Раз в несколько часов обновляем просмотры/охват/лайки опубликованных Reels."""
     border = utcnow() - timedelta(hours=3)
     since = utcnow() - timedelta(days=45)
     with Session() as s:
         posts = s.scalars(select(Post).where(Post.status == "published", Post.media_id != "",
-                                             Post.created_at > since)
+                                             Post.created_at > since, Post.platform == "instagram")
                           .where((Post.insights_at.is_(None)) | (Post.insights_at < border)).limit(40)).all()
         for post in posts:
             acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == post.user_id)).first()
@@ -724,6 +794,29 @@ def refresh_insights():
                 post.insights = instagram.media_insights(post.media_id, acc.access_token)
             except instagram.IGError as e:
                 log.info("insights %s: %s", post.media_id, e)
+        s.commit()
+        # YouTube Shorts: просмотры/лайки/комментарии одним запросом на аккаунт
+        yt = s.scalars(select(Post).where(Post.status == "published", Post.media_id != "", Post.created_at > since,
+                                          Post.platform == "youtube")
+                       .where((Post.insights_at.is_(None)) | (Post.insights_at < border)).limit(50)).all()
+        by_user = {}
+        for post in yt:
+            by_user.setdefault(post.user_id, []).append(post)
+        for uid, posts in by_user.items():
+            acc = s.scalars(select(SocialAccount).where(SocialAccount.user_id == uid,
+                                                        SocialAccount.platform == "youtube")).first()
+            for post in posts:
+                post.insights_at = utcnow()
+            if not acc:
+                continue
+            try:
+                stats = social.youtube_stats(social.ensure_token(acc), [p.media_id for p in posts])
+            except Exception as e:  # noqa: BLE001
+                log.info("yt stats: %s", e)
+                continue
+            for post in posts:
+                if post.media_id in stats:
+                    post.insights = stats[post.media_id]
         s.commit()
 
 
@@ -766,7 +859,7 @@ def job_from_watch(w, user, video):
     """Задача нарезки для нового видео канала — с настройками автопилота и бренд-кита клиента."""
     st, b = w.settings or {}, user.brand or {}
     opts = {**WATCH_OPTS, "brand": bool(b.get("logo_key") or b.get("handle")),
-            "autopost": bool(st.get("autopost")) and user.instagram is not None, "watch_id": w.id,
+            "autopost": bool(st.get("autopost")) and user.can_publish, "watch_id": w.id,
             "genre": st.get("genre") if st.get("genre") in ai.GENRES else None}
     return Job(user_id=user.id, source_type="youtube", source_url=video["url"].replace("/shorts/", "/watch?v="),
                source_name=(video["title"] or "YouTube")[:255], prompt=(st.get("prompt") or "")[:2000],
@@ -826,7 +919,7 @@ def main():
     last = {"posts": 0.0, "tokens": 0.0, "insights": 0.0, "cleanup": 0.0, "watches": 0.0}
     every = {"posts": 20, "tokens": 6 * 3600, "insights": 1800, "cleanup": 3600,
              "watches": int(os.getenv("WATCH_EVERY_SEC", "900"))}
-    tasks = {"posts": process_posts, "tokens": refresh_tokens, "insights": refresh_insights,
+    tasks = {"posts": lambda: (process_posts(), process_social_posts()), "tokens": refresh_tokens, "insights": refresh_insights,
              "cleanup": cleanup_sources, "watches": check_watches}
     while True:
         try:

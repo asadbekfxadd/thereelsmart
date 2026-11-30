@@ -22,8 +22,8 @@ import notify
 import payments
 import storage
 from i18n import t as _t
-from models import Clip, InstagramAccount, Job, Order, Post, Session, User, Watch, init_db, new_ref_code, stats, utcnow
-from pipeline import ai, instagram, render, youtube_watch
+from models import Clip, InstagramAccount, Job, Order, Post, Session, SocialAccount, User, Watch, init_db, new_ref_code, stats, utcnow
+from pipeline import ai, instagram, render, social, youtube_watch
 from pipeline.render import ASPECTS, STYLE_ORDER, STYLES
 from pipeline.source import drive_file_id, youtube_id
 
@@ -366,8 +366,8 @@ def new_job():
     defaults = {"style": b.get("style") or "karaoke", "aspect": b.get("aspect") or "9:16",
                 "layout": b.get("layout") or "face", "has_logo": bool(b.get("logo_key") or b.get("handle")),
                 "has_music": bool(b.get("music_key")),
-                "autopost": bool((b.get("autopost") or {}).get("on")) and bool(g.user.instagram),
-                "ig": bool(g.user.instagram)}
+                "autopost": bool((b.get("autopost") or {}).get("on")) and g.user.can_publish,
+                "ig": g.user.can_publish}
     return render_template("new.html", d=defaults)
 
 
@@ -414,7 +414,7 @@ def create_job():
     pick = lambda name, allowed, default: f.get(name) if f.get(name) in allowed else default  # noqa: E731
     options = {k: f.get(k) in ("1", "on", "true") for k in OPTION_FLAGS}
     options["hook"] = pick("hook", ("full", "intro", "off"), "full")
-    options["autopost"] = f.get("autopost") in ("1", "on", "true") and bool(g.user.instagram)
+    options["autopost"] = f.get("autopost") in ("1", "on", "true") and g.user.can_publish
     options["genre"] = f.get("genre") if f.get("genre") in ai.GENRES else None
     options["series"] = f.get("series") in ("1", "on", "true")
     ra, rb = parse_time(f.get("range_start")), parse_time(f.get("range_end"))
@@ -464,8 +464,9 @@ def create_job():
 @login_required
 def job_page(job_id):
     job = own_job(job_id)
-    posts = {p.clip_id: p for p in g.db.scalars(select(Post).where(Post.user_id == job.user_id)
-                                                 .order_by(Post.id)).all()}
+    posts = {}
+    for p in g.db.scalars(select(Post).where(Post.user_id == job.user_id).order_by(Post.id)).all():
+        posts.setdefault(p.clip_id, {})[p.platform] = p  # последняя публикация клипа на каждой площадке
     tomorrow = (datetime.now(TZ) + timedelta(days=1)).strftime("%Y-%m-%d")
     return render_template("job.html", job=job, posts=posts, ig=g.user.instagram,
                            ig_ready=instagram.configured(), tomorrow=tomorrow,
@@ -526,9 +527,14 @@ def clip_caption(clip_id):
 @login_required
 def clip_publish(clip_id):
     clip = own_clip(clip_id)
-    if not g.user.instagram:
+    connected = (["instagram"] if g.user.instagram else []) + [a.platform for a in g.user.socials]
+    if not connected:
         flash(t("connect_ig_first"), "error")
-        return redirect(url_for("settings"))
+        return redirect(url_for("settings") + "#platforms")
+    chosen = [p for p in request.form.getlist("pf") if p in connected] or connected
+    taken = {p.platform for p in g.db.scalars(select(Post).where(  # не ставим второй раз то, что уже в очереди
+        Post.clip_id == clip.id, Post.status.in_(("scheduled", "processing")))).all()}
+    chosen = [p for p in chosen if p not in taken]
     when = utcnow()
     raw = request.form.get("scheduled_at")  # локальное время Ташкента из <input type=datetime-local>
     if raw:
@@ -537,7 +543,8 @@ def clip_publish(clip_id):
         except ValueError:
             pass
     caption = (request.form.get("caption") or clip.full_caption)[:2200]
-    g.db.add(Post(user_id=g.user.id, clip_id=clip.id, caption=caption, scheduled_at=max(when, utcnow())))
+    for p in chosen:
+        g.db.add(Post(user_id=g.user.id, clip_id=clip.id, platform=p, caption=caption, scheduled_at=max(when, utcnow())))
     g.db.commit()
     flash(t("post_scheduled"), "ok")
     return redirect(url_for("job_page", job_id=clip.job_id) + f"#clip-{clip.id}")
@@ -575,9 +582,10 @@ def _workdir():
 def schedule_all(job_id):
     """Контент-план: все ещё не запланированные клипы — по одному каждые N дней в выбранное время."""
     job = own_job(job_id)
-    if not g.user.instagram:
+    platforms = (["instagram"] if g.user.instagram else []) + [a.platform for a in g.user.socials]
+    if not platforms:
         flash(t("connect_ig_first"), "error")
-        return redirect(url_for("settings"))
+        return redirect(url_for("settings") + "#platforms")
     try:
         first = datetime.fromisoformat(f"{request.form.get('date')}T{request.form.get('time') or '19:00'}")
     except ValueError:
@@ -591,7 +599,9 @@ def schedule_all(job_id):
     for c in job.clips:  # уже отсортированы по виральности
         if c.id in busy:
             continue
-        g.db.add(Post(user_id=g.user.id, clip_id=c.id, caption=c.full_caption[:2200], scheduled_at=max(when, utcnow())))
+        for p in platforms:
+            g.db.add(Post(user_id=g.user.id, clip_id=c.id, platform=p, caption=c.full_caption[:2200],
+                          scheduled_at=max(when, utcnow())))
         when += timedelta(days=every)
         n += 1
     g.db.commit()
@@ -870,6 +880,7 @@ def settings():
     watches = g.db.scalars(select(Watch).where(Watch.user_id == g.user.id).order_by(Watch.id)).all()
     return render_template("settings.html", ig=g.user.instagram, ig_ready=instagram.configured(),
                            watches=watches, watch_limit=_watch_limit(),
+                           social_ready={p: social.configured(p) for p in social.PLATFORMS},
                            bk=g.user.brand or {}, tg_ready=notify.bot_enabled(),
                            ref_link=f"{config.BASE_URL}{url_for('referral', code=g.user.ref_code)}",
                            ref_count=g.db.scalar(select(func.count(User.id)).where(User.referred_by == g.user.id)))
@@ -889,7 +900,7 @@ def _watch_settings(f):
             "sub_lang": pick("sub_lang", ("orig", "uz", "ru"), "orig"),
             "caption_style": pick("caption_style", tuple(STYLES), (g.user.brand or {}).get("style") or "karaoke"),
             "genre": pick("genre", tuple(ai.GENRES), None),
-            "autopost": f.get("autopost") in ("1", "on") and bool(g.user.instagram)}
+            "autopost": f.get("autopost") in ("1", "on") and g.user.can_publish}
 
 
 @app.post("/watches")
@@ -984,7 +995,8 @@ def settings_autopost():
     brand["autopost"] = {"on": f.get("on") == "1",
                          "time": tm if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", tm) else "19:00",
                          "every": max(1, min(14, int(f.get("every") or 1))),
-                         "min_score": max(0, min(99, int(f.get("min_score") or 0)))}
+                         "min_score": max(0, min(99, int(f.get("min_score") or 0))),
+                         **{a.platform: f.get(f"pf_{a.platform}") == "1" for a in g.user.socials}}
     g.user.brand = brand
     g.db.commit()
     flash(t("saved"), "ok")
@@ -1051,6 +1063,49 @@ def ig_disconnect():
         g.db.delete(g.user.instagram)
         g.db.commit()
     return redirect(url_for("settings"))
+
+
+# ===================== YouTube Shorts / TikTok =====================
+@app.get("/connect/<platform>")
+@login_required
+def social_connect(platform):
+    if platform not in social.PLATFORMS or not social.configured(platform):
+        abort(404)
+    session[f"{platform}_state"] = secrets.token_urlsafe(16)
+    return redirect(social.auth_url(platform, session[f"{platform}_state"]))
+
+
+@app.get("/connect/<platform>/callback")
+@login_required
+def social_callback(platform):
+    if platform not in social.PLATFORMS:
+        abort(404)
+    if request.args.get("state") != session.pop(f"{platform}_state", None) or not request.args.get("code"):
+        flash(request.args.get("error_description") or t("plat_denied"), "error")
+        return redirect(url_for("settings") + "#platforms")
+    try:
+        data = social.exchange_code(platform, request.args["code"])
+    except (social.SocialError, requests.RequestException) as e:
+        flash(str(e) if isinstance(e, social.SocialError) else t("plat_denied"), "error")
+        return redirect(url_for("settings") + "#platforms")
+    acc = g.user.social(platform) or SocialAccount(user_id=g.user.id, platform=platform)
+    acc.account_id, acc.username = data["account_id"], data["username"][:200]
+    acc.access_token, acc.refresh_token = data["access_token"], data["refresh_token"] or acc.refresh_token
+    acc.token_expires_at = data["expires_at"]
+    g.db.add(acc)
+    g.db.commit()
+    flash(t("plat_connected", u=acc.username), "ok")
+    return redirect(url_for("settings") + "#platforms")
+
+
+@app.post("/disconnect/<platform>")
+@login_required
+def social_disconnect(platform):
+    acc = g.user.social(platform) if platform in social.PLATFORMS else None
+    if acc:
+        g.db.delete(acc)
+        g.db.commit()
+    return redirect(url_for("settings") + "#platforms")
 
 
 # ===================== оплата =====================

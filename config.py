@@ -80,6 +80,14 @@ ADMIN_TG_BOT_TOKEN = env("ADMIN_TG_BOT_TOKEN")
 ADMIN_TG_CHAT_IDS = [c.strip() for c in env("ADMIN_TG_CHAT_IDS", "").split(",") if c.strip()]
 
 # --- Instagram (Instagram API with Instagram Login) ---
+# YouTube Shorts (Google Cloud → OAuth client «Web», YouTube Data API v3) и TikTok (Content Posting API)
+YT_CLIENT_ID = env("YT_CLIENT_ID")
+YT_CLIENT_SECRET = env("YT_CLIENT_SECRET")
+YT_PRIVACY = env("YT_PRIVACY", "public")              # public | unlisted | private
+TIKTOK_CLIENT_KEY = env("TIKTOK_CLIENT_KEY")
+TIKTOK_CLIENT_SECRET = env("TIKTOK_CLIENT_SECRET")
+TIKTOK_PRIVACY = env("TIKTOK_PRIVACY", "PUBLIC_TO_EVERYONE")  # до аудита TikTok разрешает только SELF_ONLY
+
 IG_APP_ID = env("IG_APP_ID")
 IG_APP_SECRET = env("IG_APP_SECRET")
 IG_API_VERSION = env("IG_API_VERSION", "v25.0")
