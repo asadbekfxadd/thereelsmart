@@ -12,6 +12,35 @@ LENGTHS = {"auto": (20, 60), "short": (15, 30), "medium": (30, 60), "long": (60,
 LANG_NAMES = {"uz": "Uzbek (Latin script)", "ru": "Russian", "en": "English"}
 
 
+UZ_HINTS = ("oʻ", "o'", "o‘", "gʻ", "g'", "g‘", " va ", "uchun", "qil", "bilan", "kerak", "yaxshi", "lar", "ning",
+            "chi ", "moqda", "ldi", "qanday", "nima", "men ", "siz", "bu ")
+
+
+def detect_lang(text):
+    """Язык короткого текста (запроса клиента): ru | uz | None."""
+    t = f" {(text or '').lower()} "
+    cyr = sum("а" <= ch <= "я" or ch in "ёўқғҳ" for ch in t)
+    lat = sum("a" <= ch <= "z" for ch in t)
+    if cyr + lat < 3:
+        return None
+    if cyr > lat:
+        return "uz" if any(ch in t for ch in "ўқғҳ") else "ru"
+    return "uz" if sum(h in t for h in UZ_HINTS) >= 1 else None
+
+
+def meta_language(sub_lang, prompt, transcript_lang, ui_lang, speech_share=1.0):
+    """На каком языке писать заголовки и подписи. Явный выбор → язык запроса → язык речи (если речи
+    достаточно и это uz/ru) → язык интерфейса. Так короткое «Abla» в спарринге не превратит всё в турецкий."""
+    if sub_lang in ("uz", "ru"):
+        return sub_lang
+    by_prompt = detect_lang(prompt)
+    if by_prompt:
+        return by_prompt
+    if transcript_lang in ("uz", "ru") and speech_share >= 0.2:
+        return transcript_lang
+    return ui_lang if ui_lang in ("uz", "ru") else "ru"
+
+
 class AIError(Exception):
     pass
 

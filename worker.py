@@ -283,9 +283,9 @@ def process_job(job_id):
         # 3. Выбор моментов
         n = params["clips_wanted"]
         lo, hi = clip_lengths(params["clip_length"], params["prompt"], duration, n)
-        meta_lang = params["sub_lang"] if params["sub_lang"] in ("uz", "ru") else (tr["language"] or "ru")
         tl = analysis.energy_timeline(src, duration)
         coverage = analysis.speech_coverage(tr["words"], 0, duration)
+        meta_lang = ai.meta_language(params["sub_lang"], params["prompt"], tr["language"], lang_ui, coverage)
         try:
             raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
                                   lohi=(lo, hi), timeline=analysis.timeline_text(tl))

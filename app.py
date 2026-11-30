@@ -660,7 +660,7 @@ def clip_ai(clip_id):
     tone = request.form.get("tone") if request.form.get("tone") in ai.TONES else "viral"
     tr = _transcript(clip.job)
     text = " ".join(w["word"] for w in (tr or {}).get("words", []) if w["end"] > clip.start and w["start"] < clip.end)
-    lang = clip.job.sub_lang if clip.job.sub_lang in ("uz", "ru") else (clip.job.language or "")
+    lang = ai.meta_language(clip.job.sub_lang, clip.job.prompt, clip.job.language, g.lang)
     try:
         meta = ai.rewrite_meta(text or clip.caption, clip.title, clip.caption, lang, tone)
     except ai.AIError as e:

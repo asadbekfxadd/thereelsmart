@@ -761,12 +761,12 @@ subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x2
 
 def fake_transcribe_sparse(src, duration, workdir, language=None, on_progress=None, prompt=None):
     w = [{"word": "Абла", "start": 3.0, "end": 3.4}, {"word": "Хе-хе-хе", "start": 30.0, "end": 30.6}]
-    return {"language": "ru", "segments": [{"start": 3.0, "end": 3.4, "text": "Абла"},
+    return {"language": "tr", "segments": [{"start": 3.0, "end": 3.4, "text": "Абла"},
                                            {"start": 30.0, "end": 30.6, "text": "Хе-хе-хе"}], "words": w}
 
 
 def fake_select_two(segments, prompt, n, length, duration, out_lang, **kw):
-    CALLS["action_kw"] = kw
+    CALLS["action_kw"], CALLS["action_lang"] = kw, out_lang
     return [{"start": 36, "end": 37.5, "score": 38, "title": "Что тут вообще происходит?!", "caption": "x"},
             {"start": 0, "end": 1.2, "score": 25, "title": "Начало", "caption": "y"}]
 
@@ -783,6 +783,7 @@ with models.Session() as s:
     check(j.status == "done", f"видео почти без речи обработано ({j.error})")
     check(len(j.clips) == 5, f"сделано столько клипов, сколько просили: {len(j.clips)}/5")
     check("motion" in (CALLS.get("action_kw") or {}).get("timeline", ""), "AI получил шкалу движения и звука")
+    check(CALLS["action_lang"] == "ru", f"заголовки на языке запроса, а не «турецком» из-за «Abla» ({CALLS['action_lang']})")
     check(CALLS["action_kw"].get("lohi") == (8, 15), f"для сторис — короткие клипы {CALLS['action_kw'].get('lohi')}")
     durs = [source.probe(os.path.join(STORE, c.video_key))["duration"] for c in j.clips]
     check(all(d >= 7 for d in durs), f"клипы не съедены джамп-катами: {[round(d, 1) for d in durs]}")
