@@ -22,7 +22,7 @@ import payments
 import storage
 from i18n import t as _t
 from models import Clip, InstagramAccount, Job, Order, Post, Session, User, init_db, new_ref_code, stats, utcnow
-from pipeline import ai, instagram
+from pipeline import ai, instagram, render
 from pipeline.render import ASPECTS, STYLE_ORDER, STYLES
 from pipeline.source import drive_file_id, youtube_id
 
@@ -49,7 +49,7 @@ LOGO_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 MUSIC_EXT = {".mp3", ".m4a", ".wav", ".aac", ".ogg"}
 LAYOUTS = ("face", "blur", "crop")
 OPTION_FLAGS = ("teaser", "jumpcuts", "fillers", "zoom", "sfx", "emoji", "color", "audio", "progress", "music",
-                "brand")
+                "brand", "replay")
 PROMPT_PRESETS = ("viral", "tips", "story", "funny", "sales", "quotes")
 HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
@@ -749,8 +749,8 @@ def clip_plan(clip_id):
         return jsonify({"error": str(e)}), 400
     chunks = render_chunks(pl["kept"])
     return jsonify({"total": pl["total"], "start": pl["start"], "end": pl["end"],
-                    "pieces": [{"o": p["o"], "len": round(p["b"] - p["a"], 3), "a": p["a"], "b": p["b"],
-                                "zoom": p.get("zoom", 1), "teaser": bool(p.get("teaser")),
+                    "pieces": [{"o": p["o"], "len": round(render.piece_len(p), 3), "a": p["a"], "b": p["b"],
+                                "zoom": p.get("zoom", 1), "teaser": bool(p.get("teaser")), "replay": bool(p.get("replay")),
                                 "cut": bool(p.get("gap_before"))} for p in pl["pieces"]],
                     "subs": chunks, "sfx": [{"t": round(t_, 2), "k": k} for t_, k in pl["sfx"]],
                     "emoji": [{"t": a, "e": em} for a, _, em in pl["emoji"]],

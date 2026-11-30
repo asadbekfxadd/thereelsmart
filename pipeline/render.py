@@ -266,7 +266,8 @@ def _merge(iv):
 
 
 def map_time(pieces, t, end_side=False):
-    """Время исходника → время готового клипа (с учётом вырезанных кусков)."""
+    """Время исходника → время готового клипа (с учётом вырезанных кусков; повтор-замедление пропускаем)."""
+    pieces = [p for p in pieces if not p.get("replay")]
     for p in pieces:
         if p["a"] <= t <= p["b"]:
             return round(p["o"] + t - p["a"], 3)
@@ -278,8 +279,52 @@ def map_time(pieces, t, end_side=False):
     return 0.0
 
 
+def piece_len(p):
+    """Длина куска в готовом клипе (замедленный повтор длиннее исходника)."""
+    return (p["b"] - p["a"]) / max(0.1, p.get("speed", 1.0))
+
+
 def total_duration(pieces):
-    return round(sum(p["b"] - p["a"] for p in pieces), 3)
+    return round(sum(piece_len(p) for p in pieces), 3)
+
+
+def add_replay(pieces, kept, t, *, speed=0.5, before=0.9, after=0.6, zoom=1.25):
+    """Профи-приём хайлайтов: самый сильный удар сразу повторяется замедленно и крупнее.
+    Кусок с ударом режем в точке t+after, вставляем повтор [t-before, t+after] на скорости speed.
+    Слова после вставки сдвигаются, во время повтора субтитров нет. → (pieces, kept, replay_out_time)."""
+    main = [p for p in pieces if not p.get("teaser")]
+    if not main:
+        return pieces, kept, None
+    lo, hi = main[0]["a"], main[-1]["b"]
+    ra, rb = max(lo, t - before), min(hi, t + after)
+    if rb - ra < 0.6:
+        return pieces, kept, None
+    out, ins = [], None
+    for p in pieces:
+        if ins is None and not p.get("teaser") and p["a"] <= rb <= p["b"]:
+            if rb - p["a"] > 0.02:
+                out.append(dict(p, b=_q(rb)))
+            ins = len(out)
+            out.append({"a": _q(ra), "b": _q(rb), "o": 0.0, "zoom": round(max(zoom, p.get("zoom", 1.0)), 3),
+                        "gap_before": True, "replay": True, "speed": speed, "hit": _q(t)})
+            if p["b"] - rb > 0.05:
+                out.append(dict(p, a=_q(rb), gap_before=True))
+        else:
+            out.append(p)
+    if ins is None:
+        return pieces, kept, None
+    o = 0.0
+    for p in out:
+        p["o"] = round(o, 4)
+        o += piece_len(p)
+    r_out = out[ins]["o"]
+    shift = piece_len(out[ins])
+    new_kept = []
+    for w in kept:
+        if not w.get("teaser") and w["start"] >= r_out - 0.01:
+            w = dict(w, start=round(w["start"] + shift, 3), end=round(w["end"] + shift, 3))
+        new_kept.append(w)
+    return out, new_kept, r_out
 
 
 # ===================== AI-кадрирование по лицу =====================
@@ -340,6 +385,10 @@ def assign_framing(pieces, faces, jump=0.18):
     out = []
     for p in pieces:
         inner = [(t, c) for t, c in pts if p["a"] <= t < p["b"]]
+        if p.get("speed", 1.0) != 1.0:  # повтор не дробим — один план
+            vals = sorted(c for _, c in inner)
+            out.append(dict(p, cx=vals[len(vals) // 2] if vals else None))
+            continue
         cuts = []
         for (t1, c1), (t2, c2) in zip(inner, inner[1:]):
             if abs(c2 - c1) > jump:
@@ -724,8 +773,13 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     for n, p in enumerate(pieces):
         piece = os.path.join(workdir, f"piece_{tag}_{n}.mkv")
         d = p["b"] - p["a"]
+        sp = max(0.25, min(1.0, p.get("speed", 1.0)))
         vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0), color=color)
         af = "aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
+        if sp < 0.999:  # замедленный повтор: кадры растягиваем, звук тише и медленнее (под «бум»)
+            vf = f"setpts=PTS/{sp:.3f},fps={FPS}," + vf
+            af += f",atempo={max(0.5, sp):.3f},volume=0.45"
+            d = d / sp
         if p.get("gap_before") or (n + 1 < len(pieces) and pieces[n + 1].get("gap_before")):
             af += f",afade=t=in:d=0.012,afade=t=out:st={max(0.0, d - 0.015):.3f}:d=0.015"
         _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{p['a']:.3f}", "-i", os.path.abspath(src), "-t", f"{d:.3f}",

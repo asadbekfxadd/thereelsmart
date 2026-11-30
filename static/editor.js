@@ -271,7 +271,7 @@
     for (let t = 0; t <= plan.total; t += step) r += `<span style="left:${x(t)}">${fmt(t).replace(/\.0$/, "")}</span>`;
     $("#tl-ruler").innerHTML = r;
     const tr = k => $(`.tl-track[data-track=${k}]`);
-    tr("video").innerHTML = plan.pieces.map(p => `<div class="blk vid${p.teaser ? " teaser" : ""}${p.cut ? " cut" : ""}" style="left:${x(p.o)};width:${w(p.len)}" title="${fmt(p.a)}–${fmt(p.b)}">${p.teaser ? "🎬 " + esc(L.teaser) : ""}${p.zoom > 1 ? `<em>🔍${Math.round(p.zoom * 100)}%</em>` : ""}</div>`).join("");
+    tr("video").innerHTML = plan.pieces.map(p => `<div class="blk vid${p.teaser ? " teaser" : ""}${p.replay ? " replay" : ""}${p.cut ? " cut" : ""}" style="left:${x(p.o)};width:${w(p.len)}" title="${fmt(p.a)}–${fmt(p.b)}">${p.teaser ? "🎬 " + esc(L.teaser) : ""}${p.replay ? "🔁 slow-mo" : ""}${p.zoom > 1 ? `<em>🔍${Math.round(p.zoom * 100)}%</em>` : ""}</div>`).join("");
     tr("subs").innerHTML = plan.subs.map(c => `<div class="blk sub" style="left:${x(c.s)};width:${w(c.e - c.s)}">${esc(c.t)}</div>`).join("");
     tr("text").innerHTML = (plan.title ? `<div class="blk ttl" style="left:0;width:${w(S.options.hook === "intro" ? Math.min(4.5, plan.total) : plan.total)}">${esc(plan.title)}</div>` : "")
       + plan.texts.map(t => `<div class="blk txt" style="left:${x(t.start)};width:${w(t.end - t.start)}">${esc(t.text)}</div>`).join("")

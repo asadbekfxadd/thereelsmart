@@ -680,6 +680,7 @@ input[type=file], audio, video, img, select, textarea, input { max-width: 100%; 
 .blk.vid { background: linear-gradient(180deg, #3B6CF0, #2A53C8); border-left: 2px solid #0B1018; }
 .blk.vid.cut { border-left: 3px solid #FF5A6E; }
 .blk.vid.teaser { background: linear-gradient(180deg, #9A4DFF, #6E2FD6); }
+.blk.vid.replay { background: linear-gradient(180deg, #FF5A3C, #C8301A); font-size: 11px; }
 .blk.vid em { font-style: normal; float: right; opacity: .9; }
 .blk.sub { background: #2B3446; color: #DCE3EF; }
 .blk.ttl { background: #4B3B0B; color: #FFE58A; top: 3px; bottom: 15px; line-height: 12px; font-size: .62rem; }

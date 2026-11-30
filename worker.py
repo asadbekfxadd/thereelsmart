@@ -24,7 +24,7 @@ import storage
 from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
-from pipeline import ai, analysis, director, instagram, render, source, transcribe
+from pipeline import ai, analysis, director, instagram, render, source, transcribe, vision
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
@@ -32,7 +32,7 @@ log = logging.getLogger("worker")
 PROCESSING = ("downloading", "transcribing", "selecting", "rendering")
 DEFAULT_OPTIONS = {"jumpcuts": False, "fillers": False, "zoom": False, "progress": False, "audio": False,
                    "music": False, "brand": False, "hook": "full", "teaser": False, "sfx": False, "emoji": False,
-                   "color": False}
+                   "color": False, "replay": False}
 
 
 class UserError(Exception):
@@ -178,6 +178,11 @@ def plan_clip(tr, duration, c, base_opts, base_style):
     main_len = sum(p["b"] - p["a"] for p in pieces if not p.get("teaser"))
     if o["jumpcuts"] and main_len < (end - start) * 0.4:  # джамп-каты съели слишком много — не режем паузы
         pieces, kept = render.plan_pieces(words, start, end, jumpcuts=False, **plan)
+    replay_at = None
+    rp = details.get("replay")
+    if o.get("replay") and isinstance(rp, (int, float)) and start + 0.5 <= rp <= end - 0.2 \
+            and not edits.get("no_replay"):
+        pieces, kept, replay_at = render.add_replay(pieces, kept, float(rp), zoom=min(1.35, 1 + max(zl, 0.12) * 2))
     total = render.total_duration(pieces)
     emo = director.emoji_moments(kept, details.get("emojis")) if o.get("emoji") else []
     stickers = []
@@ -204,7 +209,7 @@ def plan_clip(tr, duration, c, base_opts, base_style):
     lg = overlay.get("logo") or {}
     return {"start": start, "end": end, "o": o, "style": style, "title": title, "pieces": pieces, "kept": kept,
             "total": total, "emoji": emo, "stickers": stickers, "texts": texts, "sfx": sfx, "teaser": teaser,
-            "filter": video.get("filter") if video.get("filter") in FILTERS else ("vivid" if o.get("color") else "none"),
+            "replay_at": replay_at, "filter": video.get("filter") if video.get("filter") in FILTERS else ("vivid" if o.get("color") else "none"),
             "voice": _num(audio.get("voice"), 0, 200, 100) / 100,
             "music_on": bool(audio["music_on"]) if "music_on" in audio else bool(o.get("music")),
             "music_vol": _num(audio.get("music"), 0, 100, 22) / 100, "sfx_vol": _num(audio.get("sfx"), 0, 100, 45) / 100,
@@ -227,6 +232,8 @@ def _describe(ctx, c):
     parts = []
     if pl["teaser"]:
         parts.append("🎬")
+    if pl.get("replay_at") is not None:
+        parts.append("🔁 slow-mo")
     if cuts:
         parts.append(f"✂ {cuts}")
     if zooms:
@@ -296,8 +303,10 @@ def render_one(ctx: Ctx, c: dict, name: str):
     return out, thumb, cover, start, end
 
 
-ACTION_RE = re.compile(r"удар|драк|бой|спарр|спорт|танц|трюк|гол\b|экшн|экшен|яркие момент|zarba|jang|sport|raqs|"
-                       r"fight|punch|dance|goal|stunt|action", re.I)
+VISION = os.getenv("VISION", "1") not in ("0", "false", "off")
+ACTION_RE = re.compile(r"удар|драк|бой|боев|спарр|спорт|танц|трюк|гол\b|экшн|экшен|яркие момент|кик|бокс|мма|mma|"
+                       r"тайск|карат|борьб|дзюдо|ufc|нокаут|zarba|jang|sport|raqs|kurash|boks|"
+                       r"fight|punch|kick|box|spar|dance|goal|stunt|action|knock", re.I)
 STORY_RE = re.compile(r"стори|сторис|stories|story|storis|istoriya", re.I)
 
 
@@ -387,14 +396,27 @@ def process_job(job_id):
         meta_lang = ai.meta_language(params["sub_lang"], params["prompt"], tr["language"], lang_ui, coverage)
         peaks = sum(1 for x in tl if x["score"] > 0.7)
         job_log(job_id, lang_ui, "lg_action", p=peaks, s=int(coverage * 100))
-        try:
-            raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
-                                  lohi=(lo, hi), timeline=analysis.timeline_text(tl))
-        except ai.AIError as e:
-            log.warning("AI select failed, fallback: %s", e)
-            raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
-        clips = render.normalize_clips(raw, tr["words"], tr["segments"], duration, lo, hi, n)
         action_mode = coverage < 0.35 or bool(ACTION_RE.search(params["prompt"] or ""))
+        clips = []
+        if action_mode and VISION:  # экшен: AI смотрит сами кадры — удары, серии, хайкики, броски
+            try:
+                events, hl = vision.find_events(src, duration, work, params["prompt"], tl, meta_lang)
+                clips = vision.to_clips(hl, events, n, lo, hi, duration, meta_lang)
+            except Exception as e:  # noqa: BLE001
+                log.warning("vision failed: %s", e)
+                events = []
+            if events:
+                job_log(job_id, lang_ui, "lg_vision", n=len(events), k=vision.summary(events))
+            else:
+                job_log(job_id, lang_ui, "lg_vision_none")
+        if not clips:
+            try:
+                raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
+                                      lohi=(lo, hi), timeline=analysis.timeline_text(tl))
+            except ai.AIError as e:
+                log.warning("AI select failed, fallback: %s", e)
+                raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
+            clips = render.normalize_clips(raw, tr["words"], tr["segments"], duration, lo, hi, n)
         if len(clips) < n and action_mode:  # экшен: AI нашёл меньше, чем просили, — добираем самыми «живыми» местами
             clips += analysis.fill_clips(tl, clips, n - len(clips), lo, hi, duration)
             clips.sort(key=lambda c: -c["score"])

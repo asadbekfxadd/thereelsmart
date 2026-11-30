@@ -110,15 +110,26 @@ def _riser(np, dur=0.5):
     return out
 
 
+def _boom(np, dur=0.9):
+    """Удар-«бум» на повтор: низкий спад частоты + щелчок атаки."""
+    n = int(RATE * dur)
+    t = np.arange(n) / RATE
+    f = 40 + 110 * np.exp(-t * 9)
+    body = np.sin(2 * np.pi * np.cumsum(f) / RATE) * np.exp(-t * 4.5) * 0.8
+    rng = np.random.default_rng(7)
+    click = rng.standard_normal(n) * np.exp(-t * 60) * 0.35
+    return body + click
+
+
 def sfx_track(events, duration, path):
-    """events: [(t, kind)] kind ∈ whoosh|pop|riser → wav-файл той же длины, что клип. None без numpy."""
+    """events: [(t, kind)] kind ∈ whoosh|pop|riser|boom → wav-файл той же длины, что клип. None без numpy."""
     try:
         import numpy as np
     except Exception:  # noqa: BLE001
         return None
     n = int(RATE * (duration + 0.5))
     buf = np.zeros(n)
-    sounds = {"whoosh": _whoosh(np), "pop": _pop(np), "riser": _riser(np)}
+    sounds = {"whoosh": _whoosh(np), "pop": _pop(np), "riser": _riser(np), "boom": _boom(np)}
     for t, kind in events:
         s = sounds.get(kind)
         if s is None:
@@ -144,6 +155,12 @@ def sfx_events(pieces, title_on, emoji_times, min_gap=2.8):
         ev.append((0.05, "pop"))
     last = -10.0
     for p in pieces:
+        if p.get("replay"):  # повтор удара: «вжух» перед ним и «бум» в момент удара
+            ev.append((max(0.0, p["o"] - 0.15), "whoosh"))
+            hit = p.get("hit")
+            ev.append((p["o"] + ((hit - p["a"]) / p.get("speed", 1.0) if hit else 0.3), "boom"))
+            last = p["o"]
+            continue
         if p["o"] < 0.5:
             continue
         changed = p.get("gap_before") or p.get("zoom", 1.0) != 1.0
