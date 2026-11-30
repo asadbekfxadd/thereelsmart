@@ -20,12 +20,18 @@
     <p id="progress-label"><b>{{ t('st_' ~ job.status) }}</b></p>
     <div class="bar"><i style="width: {{ job.progress }}%"></i></div>
     <p class="muted small" style="margin:12px 0 0">{{ t('job_processing') }}</p>
+    <h3 style="margin:18px 0 0">{{ t('montage_log') }}</h3>
+    <ol class="mlog" id="mlog">{% for e in job.log or [] %}<li><time>{{ e.t }}</time><span>{{ e.m }}</span></li>{% endfor %}</ol>
   </div>
   {% elif job.status == 'failed' %}
   <div class="flash error"><b>{{ t('job_failed') }}.</b> {{ job.error }} {{ t('job_refunded') }}</div>
   <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
   {% endif %}
 
+  {% if job.status == 'done' and job.log %}
+  <details class="panel" style="margin-bottom:18px"><summary><b>{{ t('montage_log') }}</b></summary>
+    <ol class="mlog">{% for e in job.log %}<li><time>{{ e.t }}</time><span>{{ e.m }}</span></li>{% endfor %}</ol></details>
+  {% endif %}
   {% if job.clips %}
   <div class="toolbar panel">
     <a class="btn small" href="{{ url_for('job_zip', job_id=job.id) }}">{{ t('download_all') }}</a>

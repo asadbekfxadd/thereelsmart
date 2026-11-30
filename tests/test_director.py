@@ -41,7 +41,7 @@ check(director.pick_teaser(W, 0.5, 20, ["x", None]) is None, "мусор от AI
 
 p, k = render.plan_pieces(W, 0.5, W[-1]["end"], zoom=True, emphasis={13}, teaser=(W[13]["start"], W[18]["end"]))
 check(p[0].get("teaser") and p[0]["o"] == 0, "тизер — первый кусок")
-check(any(x.get("zoom") == 1.2 for x in p), "наезд на ключевом слове")
+check(any(x.get("zoom", 1) > 1.15 for x in p), "наезд на ключевом слове")
 check(abs(render.total_duration(p) - (W[-1]["end"] - 0.5 + W[18]["end"] - W[13]["start"])) < 0.1,
       "длина = тизер + клип")
 check(all(x["b"] - x["a"] <= 6.0 for x in p), "смена плана не реже чем раз в ~5.5 с")

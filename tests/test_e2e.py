@@ -631,6 +631,62 @@ ai.rewrite_meta = lambda text, title, caption, lang, tone: {"title": f"{tone} ho
 r = postf(f"/clips/{CLIP1}/ai", {"tone": "sales"})
 check(r.get_json()["title"] == "sales hook" and "#reels" in r.get_json()["caption"], "AI переписал подпись")
 
+# ---- редактор-студия: свои надписи, стикеры, логотип, звук, цвет, таймлайн ----
+body = get(f"/clips/{CLIP1}/edit").get_data(as_text=True)
+check("tl-canvas" in body and "emoji-grid" in body and "editor.js" in body, "студия: таймлайн и инструменты на странице")
+d1 = _json.loads(re.search(r'<script id="ed-data" type="application/json">(.*?)</script>', body, re.S).group(1))
+logo2 = _io.BytesIO()
+Image.new("RGBA", (200, 80), (255, 0, 80, 255)).save(logo2, "PNG")
+r = client.post(f"/clips/{CLIP1}/asset", data={"kind": "logo", "file": (_io.BytesIO(logo2.getvalue()), "my.png")},
+                content_type="multipart/form-data", headers={"X-CSRF": csrf()})
+check(r.status_code == 200 and r.get_json()["key"].startswith(f"jobs/{JOB1}/assets/"), "свой логотип для клипа загружен")
+LKEY = r.get_json()["key"]
+r = client.post(f"/clips/{CLIP1}/asset", data={"kind": "music", "file": (_io.BytesIO(mbytes), "song.mp3")},
+                content_type="multipart/form-data", headers={"X-CSRF": csrf()})
+MKEY = r.get_json()["key"]
+r = client.post(f"/clips/{CLIP1}/asset", data={"kind": "logo", "file": (_io.BytesIO(b"x"), "virus.exe")},
+                content_type="multipart/form-data", headers={"X-CSRF": csrf()})
+check(r.status_code == 400, "чужой тип файла в редакторе отклонён")
+manual = {"start": d1["start"], "end": d1["end"], "title": "Studio test", "style": "hormozi",
+          "options": {**d1["options"], "zoom": True, "teaser": False},
+          "overlay": {"logo": {"on": True, "pos": "bl", "size": 22, "opacity": 70, "key": LKEY},
+                      "texts": [{"text": "SALOM DUNYO", "start": 1, "end": 4, "pos": "top", "size": 90, "color": "#FFE500",
+                                 "box": True}, {"text": "", "start": 0, "end": 1}],
+                      "stickers": [{"emoji": "🔥", "start": 2, "end": 4, "x": 80, "y": 20, "size": 18}]},
+          "audio": {"voice": 120, "music_on": True, "music": 30, "sfx_on": True, "sfx": 60, "music_key": MKEY},
+          "video": {"filter": "cinema", "zoom": 125}}
+r = client.post(f"/clips/{CLIP1}/plan", json=manual, headers={"X-CSRF": csrf()})
+pl = r.get_json()
+check(r.status_code == 200 and pl["total"] > 5 and pl["pieces"] and pl["subs"], f"таймлайн считается без рендера ({r.status_code})")
+check(len(pl["texts"]) == 1 and pl["stickers"][0]["emoji"] == "🔥" and pl["music"], "на таймлайне надписи, стикер и музыка")
+check(any(abs(p["zoom"] - 1.25) < 0.01 for p in pl["pieces"]), "сила зума из редактора применяется")
+check(any(s_["k"] == "whoosh" for s_ in pl["sfx"]), "звуковые эффекты на таймлайне")
+evil = dict(manual, overlay={**manual["overlay"], "logo": {"on": True, "key": "jobs/999/assets/чужое.png"}})
+client.post(f"/clips/{CLIP1}/plan", json=evil, headers={"X-CSRF": csrf()})
+r = client.post(f"/clips/{CLIP1}/edit", json=manual, headers={"X-CSRF": csrf()})
+check(r.status_code == 200, "правки студии сохранены")
+with models.Session() as s:
+    e = s.get(models.Clip, CLIP1).edits
+    check(e["overlay"]["logo"]["key"] == LKEY and e["audio"]["music_key"] == MKEY and e["video"]["filter"] == "cinema"
+          and len(e["overlay"]["texts"]) == 1, "логотип, музыка, фильтр и надпись в правках")
+r = client.post(f"/clips/{CLIP1}/edit", json={**manual, "state": 1}, headers={"X-CSRF": csrf()})
+cid = worker.claim_rerender()
+worker.rerender_clip(cid)
+with models.Session() as s:
+    c = s.get(models.Clip, CLIP1)
+    check(c.render_status == "ready", f"перемонтаж с ручными правками ({c.render_error})")
+    vpath = os.path.join(STORE, c.video_key)
+    shutil.copyfile(vpath, "/tmp/rs/e2e_studio.mp4")
+fr = subprocess.run(["ffmpeg", "-v", "error", "-ss", "3", "-i", vpath, "-frames:v", "1", "-vf", "scale=108:192",
+                     "-f", "rawvideo", "-pix_fmt", "rgb24", "-"], capture_output=True).stdout
+import numpy as _np  # noqa: E402
+px = _np.frombuffer(fr, _np.uint8).reshape(192, 108, 3).astype(int)
+yellow = ((px[:, :, 0] > 200) & (px[:, :, 1] > 180) & (px[:, :, 2] < 90)).sum()
+pink_logo = ((px[100:, :54, 0] > 150) & (px[100:, :54, 1] < 80) & (px[100:, :54, 2] > 30)).sum()
+check(yellow > 15, f"своя жёлтая надпись видна в кадре ({yellow} px)")
+check(pink_logo > 5, f"логотип слева снизу ({pink_logo} px)")
+check(source.probe(vpath)["has_audio"], "звук на месте (голос + музыка + эффекты)")
+
 # ---- ZIP ----
 r = get(f"/jobs/{JOB1}/zip")
 z = _zip.ZipFile(_io.BytesIO(r.data))

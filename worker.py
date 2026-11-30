@@ -48,6 +48,15 @@ def set_status(job_id, status, progress=None, **extra):
         s.commit()
 
 
+def job_log(job_id, lang, key, **kw):
+    """Шаг работы для ленты «Как монтируется» на странице задачи."""
+    with Session() as s:
+        job = s.get(Job, job_id)
+        if job:
+            job.log = (list(job.log or []) + [{"t": utcnow().strftime("%H:%M:%S"), "m": t(key, lang, **kw)}])[-60:]
+            s.commit()
+
+
 def charge_minutes(job_id, user_id, minutes) -> bool:
     """Атомарно списывает минуты. False — не хватает."""
     with Session() as s:
@@ -110,20 +119,33 @@ class Ctx:
             return None
 
 
-def render_one(ctx: Ctx, c: dict, name: str):
-    """c: {start, end, title, keywords, edits}. → (video_path, thumb_path, cover_path, start, end)."""
+FILTERS = ("none", "vivid", "warm", "cool", "bw", "cinema")
+
+
+def _num(v, lo, hi, default):
+    try:
+        return max(lo, min(hi, float(v)))
+    except (TypeError, ValueError):
+        return default
+
+
+def plan_clip(tr, duration, c, base_opts, base_style):
+    """План клипа без видео (для монтажа и для таймлайна в редакторе): куски, слова, тизер, эмодзи, звуки,
+    ручные надписи и стикеры. c: {start, end, title, keywords, details, edits}."""
     edits = c.get("edits") or {}
     start = float(edits.get("start", c["start"]))
     end = float(edits.get("end", c["end"]))
-    duration = ctx.info["duration"]
     start, end = max(0.0, start), min(duration, end)
     if end - start < 3:
         raise UserError("Клип слишком короткий")
-    o = {**ctx.opts, **(edits.get("options") or {})}
-    style = edits.get("style") or ctx.style
+    o = {**base_opts, **(edits.get("options") or {})}
+    style = edits.get("style") or base_style
     title = edits["title"] if "title" in edits else c.get("title", "")
+    video = edits.get("video") or {}
+    audio = edits.get("audio") or {}
+    overlay = edits.get("overlay") or {}
 
-    words = [dict(w) for w in ctx.tr["words"]]
+    words = [dict(w) for w in tr["words"]]
     deleted = set()
     for k, v in (edits.get("words") or {}).items():
         try:
@@ -149,19 +171,84 @@ def render_one(ctx: Ctx, c: dict, name: str):
     if analysis.speech_coverage(words, start, end) < 0.35:
         o["jumpcuts"] = o["fillers"] = False
         teaser = None
-    plan = dict(fillers=o["fillers"], deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"],
-                emphasis=emphasis, teaser=teaser)
+    zl = _num(video.get("zoom"), 100, 135, 112) / 100 - 1
+    plan = dict(fillers=o["fillers"], deleted=deleted, zoom=o["zoom"] and zl > 0.005, segments=tr["segments"],
+                emphasis=emphasis, teaser=teaser, zoom_level=zl)
     pieces, kept = render.plan_pieces(words, start, end, jumpcuts=o["jumpcuts"], **plan)
     main_len = sum(p["b"] - p["a"] for p in pieces if not p.get("teaser"))
     if o["jumpcuts"] and main_len < (end - start) * 0.4:  # джамп-каты съели слишком много — не режем паузы
         pieces, kept = render.plan_pieces(words, start, end, jumpcuts=False, **plan)
+    total = render.total_duration(pieces)
+    emo = director.emoji_moments(kept, details.get("emojis")) if o.get("emoji") else []
+    stickers = []
+    for st in (overlay.get("stickers") or [])[:12]:
+        em = str(st.get("emoji") or "").strip()[:8]
+        a, b = _num(st.get("start"), 0, total, 0), _num(st.get("end"), 0, total, total)
+        if em and b - a >= 0.2:
+            stickers.append({"emoji": em, "start": a, "end": b, "x": _num(st.get("x"), 0, 100, 50),
+                             "y": _num(st.get("y"), 0, 100, 30), "size": _num(st.get("size"), 6, 45, 16)})
+    texts = []
+    for tx in (overlay.get("texts") or [])[:10]:
+        text = str(tx.get("text") or "").strip()[:140]
+        a, b = _num(tx.get("start"), 0, total, 0), _num(tx.get("end"), 0, total, total)
+        if text and b - a >= 0.2:
+            texts.append({"text": text, "start": a, "end": b,
+                          "pos": tx.get("pos") if tx.get("pos") in ("top", "middle", "bottom") else "middle",
+                          "size": _num(tx.get("size"), 30, 160, 72),
+                          "color": tx.get("color") if re.fullmatch(r"#[0-9A-Fa-f]{6}", str(tx.get("color") or ""))
+                          else "#FFFFFF", "box": bool(tx.get("box"))})
+    sfx_on = bool(audio["sfx_on"]) if "sfx_on" in audio else bool(o.get("sfx"))
+    title_on = bool(title) and (o.get("hook") or "full") != "off"
+    sfx = director.sfx_events(pieces, title_on, [e[0] for e in emo] + [s_["start"] for s_ in stickers]) \
+        if sfx_on else []
+    lg = overlay.get("logo") or {}
+    return {"start": start, "end": end, "o": o, "style": style, "title": title, "pieces": pieces, "kept": kept,
+            "total": total, "emoji": emo, "stickers": stickers, "texts": texts, "sfx": sfx, "teaser": teaser,
+            "filter": video.get("filter") if video.get("filter") in FILTERS else ("vivid" if o.get("color") else "none"),
+            "voice": _num(audio.get("voice"), 0, 200, 100) / 100,
+            "music_on": bool(audio["music_on"]) if "music_on" in audio else bool(o.get("music")),
+            "music_vol": _num(audio.get("music"), 0, 100, 22) / 100, "sfx_vol": _num(audio.get("sfx"), 0, 100, 45) / 100,
+            "music_key": audio.get("music_key") or "",
+            "logo_on": bool(lg["on"]) if "on" in lg else bool(o.get("brand")),
+            "logo_pos": lg.get("pos") if lg.get("pos") in ("tl", "tr", "tc", "bl", "br") else "tr",
+            "logo_size": _num(lg.get("size"), 6, 40, 16) / 100, "logo_opacity": _num(lg.get("opacity"), 20, 100, 88) / 100,
+            "logo_key": lg.get("key") or "", "deleted": sorted(deleted)}
+
+
+def _describe(ctx, c):
+    """Короткое описание того, что режиссёр сделал с клипом (для ленты «Как монтируется»)."""
+    try:
+        pl = plan_clip(ctx.tr, ctx.info["duration"], c, ctx.opts, ctx.style)
+    except Exception:  # noqa: BLE001
+        return ""
+    main = [p for p in pl["pieces"] if not p.get("teaser")]
+    cuts = sum(1 for p in main if p.get("gap_before"))
+    zooms = sum(1 for p in pl["pieces"] if p.get("zoom", 1) > 1)
+    parts = []
+    if pl["teaser"]:
+        parts.append("🎬")
+    if cuts:
+        parts.append(f"✂ {cuts}")
+    if zooms:
+        parts.append(f"🔍 {zooms}")
+    if pl["emoji"]:
+        parts.append(" ".join(e[2] for e in pl["emoji"]))
+    if pl["sfx"]:
+        parts.append(f"🔊 {len(pl['sfx'])}")
+    return " · ".join(parts)
+
+
+def render_one(ctx: Ctx, c: dict, name: str):
+    """c: {start, end, title, keywords, details, edits}. → (video_path, thumb_path, cover_path, start, end)."""
+    pl = plan_clip(ctx.tr, ctx.info["duration"], c, ctx.opts, ctx.style)
+    o, pieces, kept, total, style, title = pl["o"], pl["pieces"], pl["kept"], pl["total"], pl["style"], pl["title"]
+    start, end = pl["start"], pl["end"]
     layout = ctx.layout
     if layout == "face":
         faces = render.detect_faces(ctx.src, start, end, ctx.info["width"], ctx.info["height"])
         pieces, found = render.assign_framing(pieces, faces)
         if not found:
             layout = "blur"  # лиц нет (экран, слайды) — показываем кадр целиком
-    total = render.total_duration(pieces)
 
     translated = None
     if ctx.sub_lang in ("uz", "ru") and ctx.sub_lang != ctx.tr.get("language"):
@@ -169,30 +256,40 @@ def render_one(ctx: Ctx, c: dict, name: str):
         texts = ai.translate_lines([p[2] for p in phrases], ctx.sub_lang)
         translated = [(p[0], p[1], txt) for p, txt in zip(phrases, texts)]
 
+    logo = ctx._asset(pl["logo_key"], f"{name}_logo") if pl["logo_key"] else ctx.logo
+    music = ctx._asset(pl["music_key"], f"{name}_music") if pl["music_key"] else ctx.music
     ass = render.build_ass(kept, 0, total, title, layout, ctx.info["width"], ctx.info["height"], translated,
                            style=style, brand_color=ctx.brand_color, keywords=c.get("keywords") or (),
                            aspect=ctx.aspect, hook=o.get("hook") or "full",
                            handle=ctx.handle if o["brand"] else "", words_in_clip_time=True, duration=total,
-                           logo=bool(ctx.logo and o["brand"]))
+                           logo=bool(logo and pl["logo_on"]), extra_texts=pl["texts"])
     out = os.path.join(ctx.work, f"{name}.mp4")
+    out_w, out_h = render.frame_size(ctx.aspect)
     emojis = []
-    if o.get("emoji") and not translated:
-        size = int(render.frame_size(ctx.aspect)[0] * 0.13)
+    if pl["emoji"] and not translated:
+        size = int(out_w * 0.13)
         x, y = render.emoji_pos(ctx.aspect, layout, ctx.info["width"], ctx.info["height"], style, size)
-        for n, (ea, eb, em) in enumerate(director.emoji_moments(kept, details.get("emojis"))):
+        for n, (ea, eb, em) in enumerate(pl["emoji"]):
             png = director.emoji_png(em, size, os.path.join(ctx.work, f"{name}_e{n}.png"))
             if png:
                 emojis.append((ea, min(eb, total), png, x, y))
+    for n, st in enumerate(pl["stickers"]):  # стикеры, которые клиент поставил руками
+        size = int(out_w * st["size"] / 100)
+        png = director.emoji_png(st["emoji"], size, os.path.join(ctx.work, f"{name}_s{n}.png"))
+        if png:
+            x = int(min(max(0, out_w * st["x"] / 100 - size / 2), out_w - size))
+            y = int(min(max(0, out_h * st["y"] / 100 - size / 2), out_h - size))
+            emojis.append((st["start"], st["end"], png, x, y))
     sfx = None
-    if o.get("sfx"):
-        title_on = bool(title) and (o.get("hook") or "full") != "off"
-        sfx = director.sfx_track(director.sfx_events(pieces, title_on, [e[0] for e in emojis]), total,
-                                 os.path.join(ctx.work, f"{name}_sfx.wav"))
+    if pl["sfx"]:
+        sfx = director.sfx_track(pl["sfx"], total, os.path.join(ctx.work, f"{name}_sfx.wav"))
     render.render_clip(ctx.src, out, start, end, ass, layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
                        src_w=ctx.info["width"], src_h=ctx.info["height"], progress=o["progress"],
                        progress_color=(ctx.brand_color or "#FFE500"), audio=o["audio"],
-                       music_path=ctx.music if o["music"] else None, logo_path=ctx.logo if o["brand"] else None,
-                       color=o.get("color"), sfx_path=sfx, emojis=emojis)
+                       music_path=music if pl["music_on"] else None,
+                       logo_path=logo if pl["logo_on"] else None, color=pl["filter"], sfx_path=sfx, emojis=emojis,
+                       logo_pos=pl["logo_pos"], logo_size=pl["logo_size"], logo_opacity=pl["logo_opacity"],
+                       voice_vol=pl["voice"], music_vol=pl["music_vol"], sfx_vol=pl["sfx_vol"])
     at = min(1.5, total / 3)
     thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
     cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))
@@ -248,6 +345,7 @@ def process_job(job_id):
         elif params["source_type"] == "youtube":
             source.download_youtube(params["source_url"], src)
         info = source.probe(src)
+        job_log(job_id, lang_ui, "lg_source", w=info["width"], h=info["height"], d=int(info["duration"]))
         trimmed = False
         ra, rb = float(opts.get("range_start") or 0), float(opts.get("range_end") or 0)
         if (ra > 0 or rb > 0) and info["duration"] > 0:
@@ -274,6 +372,7 @@ def process_job(job_id):
         tr = transcribe.transcribe(src, duration, work,
                                    on_progress=lambda p: set_status(job_id, "transcribing", 10 + 30 * p), **kw)
         tr["duration"] = duration  # видео без речи (спорт, танцы) тоже режем — по экшену
+        job_log(job_id, lang_ui, "lg_speech", n=len(tr["words"]), lng=tr.get("language") or "—")
         tpath = os.path.join(work, "transcript.json")
         with open(tpath, "w", encoding="utf-8") as f:
             json.dump(tr, f, ensure_ascii=False)
@@ -286,6 +385,8 @@ def process_job(job_id):
         tl = analysis.energy_timeline(src, duration)
         coverage = analysis.speech_coverage(tr["words"], 0, duration)
         meta_lang = ai.meta_language(params["sub_lang"], params["prompt"], tr["language"], lang_ui, coverage)
+        peaks = sum(1 for x in tl if x["score"] > 0.7)
+        job_log(job_id, lang_ui, "lg_action", p=peaks, s=int(coverage * 100))
         try:
             raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
                                   lohi=(lo, hi), timeline=analysis.timeline_text(tl))
@@ -299,6 +400,7 @@ def process_job(job_id):
             clips.sort(key=lambda c: -c["score"])
         if not clips:
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
+        job_log(job_id, lang_ui, "lg_moments", n=len(clips), best=max(c["score"] for c in clips))
 
         # 4. Монтаж
         set_status(job_id, "rendering", 50)
@@ -306,6 +408,8 @@ def process_job(job_id):
         for i, c in enumerate(clips):
             out, thumb, cover, c["start"], c["end"] = render_one(ctx, c, f"clip_{i + 1}")
             out_dur = round(source.probe(out)["duration"], 2)
+            job_log(job_id, lang_ui, "lg_clip", i=i + 1, n=len(clips), d=out_dur, title=(c.get("title") or "")[:60],
+                    fx=_describe(ctx, c))
             vkey, tkey, ckey = (f"jobs/{job_id}/clip_{i + 1}.mp4", f"jobs/{job_id}/clip_{i + 1}.jpg",
                                 f"jobs/{job_id}/clip_{i + 1}_cover.jpg")
             storage.put_file(out, vkey, "video/mp4")
@@ -332,6 +436,7 @@ def process_job(job_id):
         if params["source_type"] == "upload" and keep_key != params["source_key"]:
             storage.delete(params["source_key"])  # исходник больше не нужен — не платим за хранение
         set_status(job_id, "done", 100, finished_at=utcnow(), source_store_key=keep_key)
+        job_log(job_id, lang_ui, "lg_done", n=len(clips))
         log.info("job %s done: %s clips", job_id, len(clips))
         n_auto = auto_schedule(job_id) if opts.get("autopost") else 0
         _tell_user(params["user_id"], "tg_job_done", n=len(clips), url=f"{BASE_URL}/jobs/{job_id}")

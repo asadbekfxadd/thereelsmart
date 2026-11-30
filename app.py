@@ -407,7 +407,8 @@ def job_status(job_id):
     job = own_job(job_id)
     return jsonify({"status": job.status, "progress": job.progress, "label": t(f"st_{job.status}"),
                     "clips": len(job.clips), "error": job.error,
-                    "rendering": [c.id for c in job.clips if c.render_status in ("queued", "rendering")]})
+                    "rendering": [c.id for c in job.clips if c.render_status in ("queued", "rendering")],
+                    "log": job.log or []})
 
 
 @app.post("/jobs/<int:job_id>/delete")
@@ -604,7 +605,18 @@ def clip_edit(clip_id):
     data = {"start": edits.get("start", clip.start), "end": edits.get("end", clip.end), "words": words,
             "min": round(lo, 2), "max": round(min(hi, tr.get("duration") or hi), 2),
             "title": edits.get("title", clip.title), "style": edits.get("style") or clip.job.caption_style,
-            "options": opts, "keywords": clip.keywords or []}
+            "options": opts, "keywords": clip.keywords or [],
+            "overlay": edits.get("overlay") or {"logo": {"on": bool(opts.get("brand")), "pos": "tr", "size": 16,
+                                                         "opacity": 88}, "texts": [], "stickers": []},
+            "audio": edits.get("audio") or {"voice": 100, "music_on": bool(opts.get("music")), "music": 22,
+                                            "sfx_on": bool(opts.get("sfx")), "sfx": 45},
+            "video": edits.get("video") or {"filter": "vivid" if opts.get("color") else "none", "zoom": 112},
+            "aspect": clip.job.aspect}
+    b = g.user.brand or {}
+    lk = (data["overlay"].get("logo") or {}).get("key") or b.get("logo_key")
+    mk = data["audio"].get("music_key") or b.get("music_key")
+    data["logo_url"] = storage.url(lk) if lk else ""
+    data["music_url"] = storage.url(mk) if mk else ""
     return render_template("edit.html", clip=clip, job=clip.job, data=data, editable=bool(clip.job.source_store_key))
 
 
@@ -639,10 +651,119 @@ def clip_edit_save(clip_id):
     options["hook"] = opts_in.get("hook") if opts_in.get("hook") in ("full", "intro", "off") else "full"
     style = d.get("style") if d.get("style") in STYLES else clip.job.caption_style
     clip.edits = {"start": round(start, 2), "end": round(end, 2), "title": str(d.get("title") or "")[:120],
-                  "style": style, "words": words, "options": options}
+                  "style": style, "words": words, "options": options, **_manual_edits(d, clip)}
     clip.render_status, clip.render_error = "queued", ""
     g.db.commit()
     return jsonify({"ok": True, "redirect": url_for("job_page", job_id=clip.job_id) + f"#clip-{clip.id}"})
+
+
+def _manual_edits(d, clip):
+    """Ручные инструменты редактора: надписи, стикеры, логотип, звук, видео. Всё проверяем и обрезаем."""
+    def num(v, lo, hi, default):
+        try:
+            return max(lo, min(hi, float(v)))
+        except (TypeError, ValueError):
+            return default
+    own = {(clip.edits or {}).get("overlay", {}).get("logo", {}).get("key"),
+           (clip.edits or {}).get("audio", {}).get("music_key"),
+           *(v for v in (g.user.brand or {}).values() if isinstance(v, str))}
+    ov, au, vi = d.get("overlay") or {}, d.get("audio") or {}, d.get("video") or {}
+    lg = ov.get("logo") or {}
+    texts = [{"text": str(x.get("text") or "")[:140], "start": num(x.get("start"), 0, 600, 0),
+              "end": num(x.get("end"), 0, 600, 3), "pos": x.get("pos") if x.get("pos") in ("top", "middle", "bottom")
+              else "middle", "size": num(x.get("size"), 30, 160, 72),
+              "color": x.get("color") if HEX_RE.match(str(x.get("color") or "")) else "#FFFFFF",
+              "box": bool(x.get("box"))} for x in (ov.get("texts") or [])[:10] if str(x.get("text") or "").strip()]
+    stickers = [{"emoji": str(x.get("emoji") or "")[:8], "start": num(x.get("start"), 0, 600, 0),
+                 "end": num(x.get("end"), 0, 600, 2), "x": num(x.get("x"), 0, 100, 50), "y": num(x.get("y"), 0, 100, 30),
+                 "size": num(x.get("size"), 6, 45, 16)} for x in (ov.get("stickers") or [])[:12] if x.get("emoji")]
+    logo = {"on": bool(lg.get("on")), "pos": lg.get("pos") if lg.get("pos") in ("tl", "tr", "tc", "bl", "br") else "tr",
+            "size": num(lg.get("size"), 6, 40, 16), "opacity": num(lg.get("opacity"), 20, 100, 88)}
+    if lg.get("key") in own and lg.get("key"):
+        logo["key"] = lg["key"]
+    audio = {"voice": num(au.get("voice"), 0, 200, 100), "music_on": bool(au.get("music_on")),
+             "music": num(au.get("music"), 0, 100, 22), "sfx_on": bool(au.get("sfx_on")), "sfx": num(au.get("sfx"), 0, 100, 45)}
+    if au.get("music_key") in own and au.get("music_key"):
+        audio["music_key"] = au["music_key"]
+    video = {"filter": vi.get("filter") if vi.get("filter") in ("none", "vivid", "warm", "cool", "bw", "cinema") else "vivid",
+             "zoom": num(vi.get("zoom"), 100, 135, 112)}
+    return {"overlay": {"logo": logo, "texts": texts, "stickers": stickers}, "audio": audio, "video": video,
+            "no_teaser": not bool((d.get("options") or {}).get("teaser", True))}
+
+
+@app.post("/clips/<int:clip_id>/asset")
+@login_required
+def clip_asset(clip_id):
+    """Свой логотип или музыка для этого клипа (CapCut-стиль: «добавить логотип/звук»)."""
+    clip = own_clip(clip_id)
+    kind = request.form.get("kind")
+    up = request.files.get("file")
+    exts = {"logo": LOGO_EXT, "music": MUSIC_EXT}.get(kind)
+    if not exts or not up or os.path.splitext(up.filename or "")[1].lower() not in exts:
+        return jsonify({"error": t("brand_bad_file")}), 400
+    ext = os.path.splitext(up.filename)[1].lower()
+    path = os.path.join(_workdir(), f"asset_{uuid.uuid4().hex}{ext}")
+    up.save(path)
+    if os.path.getsize(path) > config.MAX_BRAND_MB * 1024 * 1024:
+        os.remove(path)
+        return jsonify({"error": t("brand_bad_file")}), 400
+    key = f"jobs/{clip.job_id}/assets/{clip.id}_{kind}_{uuid.uuid4().hex[:8]}{ext}"
+    storage.put_file(path, key)
+    os.remove(path)
+    edits = dict(clip.edits or {})
+    if kind == "logo":
+        ov = dict(edits.get("overlay") or {})
+        ov["logo"] = {**(ov.get("logo") or {}), "key": key, "on": True}
+        edits["overlay"] = ov
+    else:
+        au = dict(edits.get("audio") or {})
+        au.update({"music_key": key, "music_on": True})
+        edits["audio"] = au
+    clip.edits = edits
+    g.db.commit()
+    return jsonify({"key": key, "url": storage.url(key)})
+
+
+@app.post("/clips/<int:clip_id>/plan")
+@login_required
+def clip_plan(clip_id):
+    """Таймлайн «как будет смонтировано» по несохранённым правкам — без рендера, за доли секунды."""
+    import worker
+    clip = own_clip(clip_id)
+    tr = _transcript(clip.job)
+    if not tr:
+        return jsonify({"error": t("edit_unavailable")}), 400
+    d = request.get_json(silent=True) or {}
+    edits = {"title": str(d.get("title") or "")[:120], "style": d.get("style"), "options": d.get("options") or {},
+             "words": d.get("words") or {}, **_manual_edits(d, clip)}
+    try:
+        edits["start"], edits["end"] = float(d.get("start")), float(d.get("end"))
+    except (TypeError, ValueError):
+        pass
+    c = {"start": clip.start, "end": clip.end, "title": clip.title, "keywords": clip.keywords,
+         "details": clip.details or {}, "edits": edits}
+    base = {**worker.DEFAULT_OPTIONS, **(clip.job.options or {})}
+    try:
+        pl = worker.plan_clip(tr, tr.get("duration") or clip.end + 30, c, base, clip.job.caption_style)
+    except worker.UserError as e:
+        return jsonify({"error": str(e)}), 400
+    chunks = render_chunks(pl["kept"])
+    return jsonify({"total": pl["total"], "start": pl["start"], "end": pl["end"],
+                    "pieces": [{"o": p["o"], "len": round(p["b"] - p["a"], 3), "a": p["a"], "b": p["b"],
+                                "zoom": p.get("zoom", 1), "teaser": bool(p.get("teaser")),
+                                "cut": bool(p.get("gap_before"))} for p in pl["pieces"]],
+                    "subs": chunks, "sfx": [{"t": round(t_, 2), "k": k} for t_, k in pl["sfx"]],
+                    "emoji": [{"t": a, "e": em} for a, _, em in pl["emoji"]],
+                    "stickers": pl["stickers"], "texts": pl["texts"], "music": pl["music_on"],
+                    "title": pl["title"], "filter": pl["filter"]})
+
+
+def render_chunks(kept):
+    from pipeline.render import chunk_words
+    out = []
+    for ch in chunk_words([w for w in kept if not w.get("teaser")], max_words=3):
+        out.append({"s": round(ch[0]["start"], 2), "e": round(ch[-1]["end"], 2), "t": " ".join(w["word"] for w in ch)})
+    return out
 
 
 @app.get("/clips/<int:clip_id>/state")

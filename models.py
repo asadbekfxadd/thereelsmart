@@ -73,6 +73,7 @@ class Job(Base):
     # Доп. обработка: {jumpcuts, fillers, zoom, progress, audio, music, brand, hook, range_start, range_end}
     options: Mapped[dict] = mapped_column(JSON, default=dict)
     source_store_key: Mapped[str] = mapped_column(Text, default="")  # исходник для перемонтажа (хранится N часов)
+    log: Mapped[list] = mapped_column(JSON, default=list)  # «как монтируется»: шаги работы для клиента
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     # queued → downloading → transcribing → selecting → rendering → done | failed
     progress: Mapped[int] = mapped_column(Integer, default=0)
@@ -212,7 +213,7 @@ def _sql_default(col):
     d = col.default.arg if col.default is not None and not callable(col.default.arg) else None
     if d is None:
         if isinstance(col.type, JSON):
-            return "'{}'" if col.name not in ("keywords", "hashtags") else "'[]'"
+            return "'{}'" if col.name not in ("keywords", "hashtags", "log") else "'[]'"
         return None
     if isinstance(d, bool):
         return "TRUE" if d else "FALSE"

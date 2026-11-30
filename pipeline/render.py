@@ -152,7 +152,7 @@ def _q(t):
 
 
 def plan_pieces(words, start, end, *, jumpcuts=False, fillers=False, deleted=(), zoom=False, segments=None,
-                max_gap=0.55, pad=0.12, emphasis=(), teaser=None, rhythm=4.0):
+                max_gap=0.55, pad=0.12, emphasis=(), teaser=None, rhythm=4.0, zoom_level=0.12):
     """→ (pieces, kept_words). pieces: [{a, b, o, zoom, gap_before}] — a/b в секундах исходника, o — начало
     куска в готовом клипе. kept_words — слова клипа с временем готового клипа и индексом в расшифровке."""
     deleted = set(deleted or ())
@@ -222,7 +222,8 @@ def plan_pieces(words, start, end, *, jumpcuts=False, fillers=False, deleted=(),
     if teaser:  # «холодное открытие»: самая сильная фраза клипа — в самом начале, потом клип с начала
         ta, tb = _q(teaser[0]), _q(teaser[1])
         if tb - ta >= 1.0:
-            pieces.append({"a": ta, "b": tb, "o": 0.0, "zoom": 1.15 if zoom else 1.0, "gap_before": False,
+            pieces.append({"a": ta, "b": tb, "o": 0.0, "zoom": round(1 + zoom_level * 1.25, 3) if zoom else 1.0,
+                           "gap_before": False,
                            "teaser": True})
             o = tb - ta
     for a, b in intervals:
@@ -231,7 +232,8 @@ def plan_pieces(words, start, end, *, jumpcuts=False, fillers=False, deleted=(),
             continue
         z = 1.0
         if zoom:
-            z = 1.2 if any(abs(a - t) < 0.15 for t in emph_t) else (1.12 if k % 2 else 1.0)
+            z = (round(1 + zoom_level * 1.65, 3) if any(abs(a - t) < 0.15 for t in emph_t)
+                 else (round(1 + zoom_level, 3) if k % 2 else 1.0))
         pieces.append({"a": a, "b": b, "o": round(o, 4), "zoom": z,
                        "gap_before": bool(pieces) and (prev_b is None or a - prev_b > 0.02)})
         o += b - a
@@ -508,7 +510,7 @@ def _split_long(word, size, max_w, black):
 
 def build_ass(words, clip_start, clip_end, title, layout, src_w, src_h, translated_chunks=None, *,
               style="karaoke", brand_color=None, keywords=(), aspect="9:16", hook="full", handle="",
-              words_in_clip_time=False, duration=None, logo=False):
+              words_in_clip_time=False, duration=None, logo=False, extra_texts=()):
     """Субтитры клипа. words — слова с временем исходника (или уже клипа, если words_in_clip_time=True).
     translated_chunks — [(start, end, text)] для перевода: показываем фразами без подсветки слов."""
     out_w, out_h = frame_size(aspect)
@@ -542,6 +544,7 @@ ScaledBorderAndShadow: yes
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
 Style: Sub,{font},{size},{ass_color(st['color'])},{ass_color(st['color'])},{outline_c},{back},{0 if black else -1},0,0,0,100,100,0,0,{border_style},{bord},{int(st['shadow'] * k)},2,{area['margin']},{area['margin']},{margin_v},1
 Style: Title,{FONT},{title_size},&H00FFFFFF,&H00FFFFFF,&H00000000,&H8C000000,-1,0,0,0,100,100,0,0,3,{int(16 * k)},0,8,{area['margin']},{area['margin']},{area['top']},1
+Style: Overlay,{FONT},{int(72 * k)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,{int(5 * k)},{int(2 * k)},5,{area['margin']},{area['margin']},0,1
 Style: Handle,{FONT},{hsize},&H30FFFFFF,&H30FFFFFF,&H80000000,&H00000000,-1,0,0,0,100,100,0,0,1,{max(1, int(2 * k))},0,7,{int(out_w * 0.06)},{int(out_w * 0.06)},{int(out_h * 0.075)},1
 
 [Events]
@@ -564,6 +567,17 @@ Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
         fs = f"{{\\fs{int(hsize * room / hw)}}}" if hw > room else ""
         events.append(f"Dialogue: 2,{_ts(0)},{_ts(dur)},Handle,,0,0,0,,{fs}{h}")
 
+    for tx in extra_texts or ():  # надписи, которые клиент добавил сам в редакторе
+        tsz = int(tx["size"] * k)
+        lines, sc = wrap_text(_esc(tx["text"]), tsz, max_w, False, max_lines=4)
+        an = {"top": 8, "middle": 5, "bottom": 2}[tx["pos"]]
+        mv = {"top": area["top"] + int(out_h * 0.1), "middle": 0, "bottom": out_h - area["bottom"]}[tx["pos"]]
+        col = ass_color(tx["color"])
+        box = (f"\\bord{int(16 * k)}\\3c{ass_color('111111')}&" if tx["box"]
+               else f"\\bord{int(5 * k)}\\3c&H000000&")
+        bs = f"\\an{an}"
+        events.append(f"Dialogue: 3,{_ts(tx['start'])},{_ts(tx['end'])},Overlay,,{area['margin']},{area['margin']},{mv},,"
+                      f"{{{bs}\\fs{int(tsz * sc)}\\c{col}&{box}\\fad(120,120)}}{NL.join(lines)}")
     if translated_chunks:
         for s, e, text in translated_chunks:
             a, b = max(0.0, s - offset), min(dur, e - offset)
@@ -652,6 +666,15 @@ def _even(x):
     return max(2, int(round(x / 2)) * 2)
 
 
+COLOR_PRESETS = {
+    "vivid": "eq=contrast=1.06:saturation=1.12:brightness=0.005,unsharp=5:5:0.35:5:5:0",
+    "warm": "colorbalance=rs=0.05:gs=0.01:bs=-0.05:rm=0.04:bm=-0.03,eq=saturation=1.08,unsharp=5:5:0.25:5:5:0",
+    "cool": "colorbalance=rs=-0.04:bs=0.06:bm=0.03,eq=saturation=1.04:contrast=1.04",
+    "bw": "hue=s=0,eq=contrast=1.12:brightness=0.01,unsharp=5:5:0.3:5:5:0",
+    "cinema": "colorbalance=rs=-0.04:bs=0.05:rh=0.06:bh=-0.05,eq=contrast=1.1:saturation=0.92,unsharp=5:5:0.25:5:5:0",
+}
+
+
 def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=False):
     """Фильтр кадрирования одного куска под формат out_w×out_h."""
     aspect = next((a for a, wh in ASPECTS.items() if wh == (out_w, out_h)), "9:16")
@@ -672,8 +695,9 @@ def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=Fa
              f"[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
     if zoom and zoom > 1.0:
         f += f",scale={_even(out_w * zoom)}:{_even(out_h * zoom)},crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42"
-    if color:  # лёгкая цветокоррекция: сочнее и резче, без «инстаграм-фильтра»
-        f += ",eq=contrast=1.06:saturation=1.12:brightness=0.005,unsharp=5:5:0.35:5:5:0"
+    preset = "vivid" if color is True else (color or "none")
+    if preset in COLOR_PRESETS:  # цветокоррекция: сочнее/теплее/кино — без «инстаграм-фильтра»
+        f += "," + COLOR_PRESETS[preset]
     return f + f",setsar=1,fps={FPS},format=yuv420p"
 
 
@@ -686,7 +710,8 @@ def _run(cmd, cwd=None, timeout=1800):
 
 def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=None, *, pieces=None,
                 aspect="9:16", src_w=0, src_h=0, progress=False, progress_color="FFE500", audio=False,
-                music_path=None, logo_path=None, color=False, sfx_path=None, emojis=()):
+                music_path=None, logo_path=None, color=False, sfx_path=None, emojis=(), logo_pos="tr",
+                logo_size=0.16, logo_opacity=0.88, voice_vol=1.0, music_vol=0.22, sfx_vol=0.45):
     """Собирает готовый клип. pieces — план из plan_pieces (без него — один кусок start..end).
     emojis — [(t_start, t_end, png, x, y)]; sfx_path — дорожка звуковых эффектов (wav)."""
     os.makedirs(workdir, exist_ok=True)
@@ -732,12 +757,17 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         vlast = "v1"
     if logo_path and os.path.exists(logo_path):
         inputs += ["-i", logo_path]
-        # логотип в правом верхнем углу, но ниже шапки Instagram и выше заголовка (не наезжает на текст)
-        lw, lh = int(out_w * 0.16), int(out_h * (0.055 if out_h > out_w else 0.09))
+        # логотип: по умолчанию справа сверху, ниже шапки Instagram и выше заголовка
+        lw, lh = int(out_w * logo_size), int(out_h * (0.055 if out_h > out_w else 0.09) * logo_size / 0.16)
+        mx = int(out_w * 0.06)
         top = int(out_h * (0.078 if out_h > out_w else 0.04))
+        bottom = int(out_h * (0.70 if out_h > out_w else 0.9))  # снизу — выше зоны подписи Instagram
+        xy = {"tr": (f"W-w-{mx}", str(top)), "tl": (str(mx), str(top)), "tc": ("(W-w)/2", str(top)),
+              "br": (f"W-w-{mx}", f"{bottom}-h"), "bl": (str(mx), f"{bottom}-h")}[logo_pos if logo_pos in
+                                                                                ("tr", "tl", "tc", "br", "bl") else "tr"]
         graph.append(f"[{idx}:v]scale=w={lw}:h={lh}:force_original_aspect_ratio=decrease,format=rgba,"
-                     f"colorchannelmixer=aa=0.88[lg]")
-        graph.append(f"[{vlast}][lg]overlay=W-w-{int(out_w * 0.06)}:{top}[v2]")
+                     f"colorchannelmixer=aa={logo_opacity:.2f}[lg]")
+        graph.append(f"[{vlast}][lg]overlay={xy[0]}:{xy[1]}[v2]")
         vlast = "v2"
         idx += 1
     for n, (ea, eb, png, ex, ey) in enumerate(e for e in emojis if os.path.exists(e[2])):
@@ -750,9 +780,12 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         idx += 1
     graph.append(f"[{vlast}]ass={ass_name}{fonts}[v]")
     alast = "0:a"
+    if abs(voice_vol - 1.0) > 0.01:  # громкость голоса из редактора
+        graph.append(f"[0:a]volume={voice_vol:.2f}[vv]")
+        alast = "vv"
     if music_path and os.path.exists(music_path):
         inputs += ["-stream_loop", "-1", "-i", music_path]
-        graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.22,"
+        graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={music_vol:.2f},"
                      f"atrim=0:{total:.3f}[m]")
         graph.append(f"[{alast}]asplit=2[vo][sc]")
         graph.append("[m][sc]sidechaincompress=threshold=0.02:ratio=9:attack=15:release=400[md]")
@@ -764,7 +797,7 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     if sfx_path and os.path.exists(sfx_path):
         inputs += ["-i", sfx_path]
         graph.append(f"[{alast}]{achain}aresample=44100,aformat=channel_layouts=stereo[vx]")
-        graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume=0.45[fx]")
+        graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={sfx_vol:.2f}[fx]")
         graph.append(f"[vx][fx]amix=inputs=2:duration=first:normalize=0,{fade}alimiter=limit=0.95[a]")
         idx += 1
     else:

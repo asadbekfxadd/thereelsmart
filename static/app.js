@@ -105,6 +105,16 @@
         const d = await (await fetch(prog.dataset.url, { credentials: "same-origin" })).json();
         $(".bar i", prog).style.width = d.progress + "%";
         const op = $("#orb-pct"); if (op) op.textContent = d.progress + "%";
+        const ml = $("#mlog");
+        if (ml && d.log && d.log.length > ml.children.length) {
+          d.log.slice(ml.children.length).forEach(e => {
+            const li = document.createElement("li");
+            li.innerHTML = `<time></time><span></span>`;
+            li.firstChild.textContent = e.t; li.lastChild.textContent = e.m;
+            ml.appendChild(li);
+          });
+          ml.scrollTop = ml.scrollHeight;
+        }
         const order = $$(".pipeline li", prog).map(li => li.dataset.st);
         $$(".pipeline li", prog).forEach((li, i) => {
           li.classList.toggle("on", li.dataset.st === d.status);
@@ -206,82 +216,6 @@
       setTimeout(poll, 4000);
     };
     setTimeout(poll, 3000);
-  }
-
-  // --- Редактор клипа: обрезка, текстовый монтаж (удаление слов), стиль ---
-  const ed = $("#editor");
-  if (ed) {
-    const D = JSON.parse($("#ed-data").textContent);
-    const edits = {};
-    D.words.forEach(w => { if (w.d || w.w !== w.orig) edits[w.i] = { text: w.w !== w.orig ? w.w : undefined, del: w.d || undefined }; });
-    const A = $("#trim-a"), B = $("#trim-b");
-    [A, B].forEach(r => { r.min = D.min; r.max = D.max; });
-    A.value = D.start; B.value = D.end;
-    $("#ed-title").value = D.title || "";
-    const kw = new Set((D.keywords || []).map(x => x.toLowerCase()));
-    const box = $("#words");
-    box.innerHTML = D.words.map(w => `<button type="button" data-i="${w.i}">${w.w.replace(/</g, "&lt;")}</button>`).join(" ");
-    const btns = $$("button", box);
-    let sel = null;
-    const fmt = s => { s = Math.max(0, +s); const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
-    const paint = () => {
-      let a = +A.value, b = +B.value;
-      if (b - a < 3) { if (document.activeElement === A) A.value = a = b - 3; else B.value = b = a + 3; }
-      const span = D.max - D.min || 1;
-      const s = $("#trim-sel"); s.style.left = ((a - D.min) / span * 100) + "%"; s.style.width = ((b - a) / span * 100) + "%";
-      $("#ta").textContent = fmt(a); $("#tb").textContent = fmt(b);
-      let cut = 0;
-      btns.forEach((el, k) => {
-        const w = D.words[k], e = edits[w.i] || {};
-        const inside = w.e > a && w.s < b;
-        el.classList.toggle("out", !inside);
-        el.classList.toggle("del", !!e.del);
-        el.classList.toggle("edited", !!e.text);
-        el.classList.toggle("kw", kw.has(w.orig.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "")));
-        el.textContent = e.text || w.orig;
-        if (e.del && inside) cut += w.e - w.s;
-      });
-      $("#ed-dur").textContent = "≈ " + Math.max(0, b - a - cut).toFixed(1) + " " + window.I18N.sec;
-    };
-    [A, B].forEach(r => r.addEventListener("input", paint));
-    $$("[data-nudge]").forEach(b => b.addEventListener("click", () => {
-      const [which, d] = b.dataset.nudge.split(":"); const r = which === "a" ? A : B;
-      r.value = Math.min(D.max, Math.max(D.min, +r.value + +d)); paint();
-    }));
-    const tool = $("#word-tool"), txt = $("#wt-text"), del = $("#wt-del");
-    const select = el => {
-      btns.forEach(x => x.classList.toggle("sel", x === el)); sel = el;
-      const w = D.words[btns.indexOf(el)], e = edits[w.i] || {};
-      tool.hidden = false; txt.value = e.text || w.orig;
-      del.textContent = e.del ? window.I18N.restore : window.I18N.cut;
-    };
-    box.addEventListener("click", e => { const el = e.target.closest("button"); if (el) select(el); });
-    box.addEventListener("keydown", e => {
-      if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); del.click(); }
-    });
-    txt.addEventListener("input", () => {
-      if (!sel) return; const w = D.words[btns.indexOf(sel)];
-      const e = edits[w.i] = edits[w.i] || {}; e.text = txt.value.trim() && txt.value.trim() !== w.orig ? txt.value.trim() : undefined; paint();
-    });
-    del.addEventListener("click", () => {
-      if (!sel) return; const w = D.words[btns.indexOf(sel)];
-      const e = edits[w.i] = edits[w.i] || {}; e.del = !e.del || undefined; select(sel); paint();
-    });
-    $("#wt-reset").addEventListener("click", () => { if (!sel) return; delete edits[D.words[btns.indexOf(sel)].i]; select(sel); paint(); });
-    paint();
-    $("#ed-save").addEventListener("click", async () => {
-      const btn = $("#ed-save"); btn.disabled = true; const old = btn.textContent; btn.textContent = window.I18N.busy;
-      const options = { hook: ($("input[name=ed-hook]:checked") || {}).value || "full" };
-      $$("#ed-opts input[type=checkbox]").forEach(c => options[c.name] = c.checked);
-      const words = {};
-      Object.entries(edits).forEach(([k, v]) => { if (v && (v.del || v.text)) words[k] = v; });
-      const res = await post(ed.dataset.save, {
-        start: +A.value, end: +B.value, title: $("#ed-title").value, words, options,
-        style: ($("input[name=ed-style]:checked") || {}).value,
-      });
-      const d = await res.json().catch(() => ({}));
-      if (d.redirect) location.href = d.redirect; else { alert(d.error || res.statusText); btn.disabled = false; btn.textContent = old; }
-    });
   }
 
   // --- «Шар из точек» вместо обычной загрузки: мелкие точки, мягкий градиент как в iOS ---
