@@ -96,6 +96,19 @@ def url(key, expires=6 * 3600, download_name=None):
     return f"{BASE_URL}/files/{key}?exp={exp}&sig={sig}{extra}"
 
 
+def ensure_cors(origins):
+    """Разрешаем браузеру заливать файлы прямо в бакет (без этого загрузка «висит» на CORS)."""
+    if not USE_S3:
+        return False
+    origins = sorted({o.rstrip("/") for o in origins if o})
+    rules = {"CORSRules": [{"AllowedOrigins": origins or ["*"], "AllowedMethods": ["PUT", "GET", "HEAD"],
+                            "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600}]}
+    client().put_bucket_cors(Bucket=S3_BUCKET, CORSConfiguration=rules)
+    import logging
+    logging.getLogger("storage").warning("bucket CORS set for %s", origins)
+    return True
+
+
 def upload_url(key, content_type, expires=3600):
     """Ссылка для загрузки файла прямо из браузера в бакет (минуя сервер). None — грузим через сайт."""
     if not USE_S3:
@@ -117,16 +130,3 @@ def exists(key) -> bool:
 def local_dir():
     return LOCAL_STORAGE_DIR
 
-
-def ensure_cors(origin):
-    """Разрешаем браузеру загружать видео прямо в бакет с нашего домена. Ошибки не роняют сайт."""
-    if not USE_S3:
-        return
-    import logging
-    try:
-        client().put_bucket_cors(Bucket=S3_BUCKET, CORSConfiguration={"CORSRules": [{
-            "AllowedOrigins": [origin], "AllowedMethods": ["PUT", "GET", "HEAD"],
-            "AllowedHeaders": ["*"], "ExposeHeaders": ["ETag"], "MaxAgeSeconds": 3600}]})
-        logging.getLogger("storage").info("bucket CORS set for %s", origin)
-    except Exception as e:  # noqa: BLE001
-        logging.getLogger("storage").warning("bucket CORS not set: %s", e)

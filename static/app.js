@@ -48,19 +48,33 @@
     ["dragleave", "drop"].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove("over"); }));
     drop.addEventListener("drop", e => pick(e.dataTransfer.files[0]));
 
-    const upload = (f) => new Promise(async (resolve, reject) => {
-      const sign = await (await post("/upload/sign", { name: f.name, type: f.type || "video/mp4" })).json();
-      if (sign.error) return reject(sign.error);
+    const put = (url, f, type, viaSite) => new Promise((resolve, reject) => {
       const xhr = new XMLHttpRequest();
-      xhr.open("PUT", sign.url);
-      xhr.setRequestHeader("Content-Type", sign.type);
-      if (!sign.direct) xhr.setRequestHeader("X-CSRF", window.CSRF);
+      xhr.open("PUT", url);
+      xhr.setRequestHeader("Content-Type", type);
+      if (viaSite) xhr.setRequestHeader("X-CSRF", window.CSRF);
       bar.hidden = false;
-      xhr.upload.onprogress = e => { if (e.lengthComputable) bar.firstElementChild.style.width = (e.loaded / e.total * 100) + "%"; };
-      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve(sign.key) : reject(`upload ${xhr.status}`);
+      xhr.upload.onprogress = e => {
+        if (!e.lengthComputable) return;
+        const p = Math.round(e.loaded / e.total * 100);
+        bar.firstElementChild.style.width = p + "%";
+        $("#submit").textContent = window.I18N.uploading + " " + p + "%";
+      };
+      xhr.onload = () => (xhr.status >= 200 && xhr.status < 300) ? resolve() : reject(`upload ${xhr.status}`);
       xhr.onerror = () => reject("network");
       xhr.send(f);
     });
+
+    const upload = async (f) => {
+      const sign = await (await post("/upload/sign", { name: f.name, type: f.type || "video/mp4" })).json();
+      if (sign.error) throw sign.error;
+      if (sign.direct) {
+        try { await put(sign.url, f, sign.type, false); return sign.key; }
+        catch (x) { if (x !== "network") throw x; }  // бакет не пустил (CORS) — грузим через сайт
+      }
+      await put("/upload/direct?key=" + encodeURIComponent(sign.key), f, sign.type, true);
+      return sign.key;
+    };
 
     form.addEventListener("submit", async e => {
       e.preventDefault();

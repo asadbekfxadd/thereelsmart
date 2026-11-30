@@ -38,8 +38,12 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30)
 app.register_blueprint(payments.bp)
 init_db()
-storage.ensure_cors(config.BASE_URL)
 notify.setup_webhook()
+try:
+    _pub = os.getenv("RAILWAY_PUBLIC_DOMAIN")
+    storage.ensure_cors([config.BASE_URL, f"https://{_pub}" if _pub else ""])
+except Exception as _e:  # noqa: BLE001 — без CORS сработает запасная загрузка через сайт
+    app.logger.warning("bucket CORS: %s", _e)
 RECEIPT_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".pdf"}
 LOGO_EXT = {".png", ".jpg", ".jpeg", ".webp"}
 MUSIC_EXT = {".mp3", ".m4a", ".wav", ".aac", ".ogg"}
