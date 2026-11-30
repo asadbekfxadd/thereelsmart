@@ -87,4 +87,11 @@ def probe(path: str) -> dict:
             rotate = abs(int(float(sd["rotation"])))
     if rotate in (90, 270):
         w, h = h, w
-    return {"duration": duration, "width": w, "height": h, "has_audio": audio is not None}
+    try:
+        num, den = (video.get("avg_frame_rate") or video.get("r_frame_rate") or "30/1").split("/")
+        fps = float(num) / float(den or 1)
+    except (ValueError, ZeroDivisionError):
+        fps = 30.0
+    hdr = video.get("color_transfer") in ("smpte2084", "arib-std-b67")  # HDR (iPhone/Android): без перевода — серо
+    return {"duration": duration, "width": w, "height": h, "has_audio": audio is not None, "hdr": hdr,
+            "fps": round(fps, 2)}

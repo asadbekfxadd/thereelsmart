@@ -724,47 +724,87 @@ COLOR_PRESETS = {
 }
 
 
+SC = "flags=lanczos+accurate_rnd+full_chroma_int"   # самое чёткое масштабирование в ffmpeg
+SHARP = "unsharp=5:5:0.55:3:3:0"                    # лёгкая резкость после увеличения (без ореолов)
+HDR_TONEMAP = ("zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,tonemap=hable:desat=0,"
+               "zscale=t=bt709:m=bt709:r=tv,format=yuv420p")
+
+
+def _has_zscale():
+    if "z" not in _has_zscale.__dict__:
+        try:
+            out = subprocess.run(["ffmpeg", "-hide_banner", "-filters"], capture_output=True, text=True, timeout=20).stdout
+            _has_zscale.z = " zscale " in out
+        except Exception:  # noqa: BLE001
+            _has_zscale.z = False
+    return _has_zscale.z
+
+
+def _region(rw, rh, out_h):
+    """Вырезали кусок rw×rh исходника → масштабируем в кадр; резкость, если сильно увеличиваем."""
+    up = out_h / max(1, rh)
+    return SHARP if up > 1.2 else ""
+
+
 def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=False, path=None, cw=None,
-                  speed=1.0):
+                  speed=1.0, hdr=False, fps=FPS):
     """Фильтр кадрирования одного куска под формат out_w×out_h.
+    Качество: сначала вырезаем нужный кусок в родном разрешении, потом ОДИН раз масштабируем (lanczos);
+    зум — это просто кусок поменьше, а не второе увеличение. HDR с iPhone переводим в обычный цвет (иначе серо).
     layout="track": камера едет по path (см. tracking.py); cw — ширина кадра в долях исходника."""
     aspect = next((a for a, wh in ASPECTS.items() if wh == (out_w, out_h)), "9:16")
     fy = FG_Y.get(aspect, 0.5)
-    src_ar = src_w / src_h if src_w and src_h else 16 / 9
+    src_w, src_h = src_w or out_w, src_h or out_h
+    src_ar = src_w / src_h
     out_ar = out_w / out_h
+    z = max(1.0, zoom or 1.0)
+    pre = (HDR_TONEMAP + ",") if hdr and _has_zscale() else ""
+
+    def blur_bg():
+        return (f"scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
+                f"boxblur=luma_radius=28:luma_power=2,eq=brightness=-0.08")
+
+    def fill(rw, rh, x, y):
+        rw, rh = _even(rw), _even(rh)
+        sh = _region(rw, rh, out_h)
+        return f"crop={rw}:{rh}:{x}:{y},scale={out_w}:{out_h}:{SC}" + (f",{sh}" if sh else "")
+
     if layout == "track" and src_ar > out_ar + 0.03 and path:
         from . import tracking
         share = out_ar / src_ar
         cw = max(share, min(1.0, cw or share))
+        rw = _even(src_w * cw)
+        x = tracking.x_expr(path, src_w, rw, speed)
         if cw <= share * 1.001:
-            sw = _even(out_h * src_ar)
-            x = tracking.x_expr(path, sw, out_w, speed)
-            f = f"scale={sw}:{out_h},crop={out_w}:{out_h}:{x}:0"
+            f = fill(rw, src_h, x, 0)
         else:  # бойцы разошлись — кадр шире, на размытом фоне, чтобы оба целиком
-            cpx = _even(src_w * cw)
-            x = tracking.x_expr(path, src_w, cpx, speed)
-            f = (f"split=2[ba][bb];[ba]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
-                 f"boxblur=luma_radius=28:luma_power=2,eq=brightness=-0.08[bg];"
-                 f"[bb]crop={cpx}:{src_h}:{x}:0,scale={out_w}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
-        zoom = 1.0  # экшен: сверху и снизу не режем — хайкик и ноги в кадре
+            sh = _region(rw, src_h, out_w * src_h / rw)
+            f = (f"split=2[ba][bb];[ba]{blur_bg()}[bg];[bb]crop={rw}:{src_h}:{x}:0,scale={out_w}:-2:{SC}"
+                 + (f",{sh}" if sh else "") + f"[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
     elif abs(src_ar - out_ar) < 0.03:
-        f = f"scale={out_w}:{out_h}"
+        rw, rh = src_w / z, src_h / z
+        f = fill(rw, rh, f"{(src_w - _even(rw)) / 2:.0f}", f"{(src_h - _even(rh)) * 0.42:.0f}")
     elif layout in ("crop", "face", "track") and src_ar > out_ar:
-        sw, sh = _even(out_h * src_ar), out_h
-        x = int(min(max(cx * sw - out_w / 2, 0), sw - out_w))
-        f = f"scale={sw}:{sh},crop={out_w}:{out_h}:{x}:0"
+        rh = src_h / z
+        rw = rh * out_ar
+        x = int(min(max(cx * src_w - rw / 2, 0), src_w - _even(rw)))
+        f = fill(rw, rh, x, f"{(src_h - _even(rh)) * 0.42:.0f}")
     elif layout in ("crop", "face", "track"):
-        f = f"scale={out_w}:-2,crop={out_w}:{out_h}:0:(ih-{out_h})*0.4"
+        rw = src_w / z
+        rh = rw / out_ar
+        f = fill(rw, rh, f"{(src_w - _even(rw)) / 2:.0f}", f"{max(0, src_h - _even(rh)) * 0.4:.0f}")
     else:
-        f = (f"split=2[ba][bb];[ba]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
-             f"boxblur=luma_radius=28:luma_power=2,eq=brightness=-0.08[bg];"
-             f"[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
-    if zoom and zoom > 1.0:
-        f += f",scale={_even(out_w * zoom)}:{_even(out_h * zoom)},crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42"
+        fg_h = out_w / src_ar if src_ar > out_ar else out_h
+        sh = _region(src_w, src_h, fg_h)
+        f = (f"split=2[ba][bb];[ba]{blur_bg()}[bg];[bb]scale={out_w}:{out_h}:force_original_aspect_ratio=decrease:{SC}"
+             + (f",{sh}" if sh else "") + f"[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
+        if z > 1.0:
+            f += (f",scale={_even(out_w * z)}:{_even(out_h * z)}:{SC},"
+                  f"crop={out_w}:{out_h}:(iw-{out_w})/2:(ih-{out_h})*0.42")
     preset = "vivid" if color is True else (color or "none")
     if preset in COLOR_PRESETS:  # цветокоррекция: сочнее/теплее/кино — без «инстаграм-фильтра»
         f += "," + COLOR_PRESETS[preset]
-    return f + f",setsar=1,fps={FPS},format=yuv420p"
+    return pre + f + f",setsar=1,fps={fps},format=yuv420p"
 
 
 def _run(cmd, cwd=None, timeout=1800):
@@ -777,11 +817,12 @@ def _run(cmd, cwd=None, timeout=1800):
 def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=None, *, pieces=None,
                 aspect="9:16", src_w=0, src_h=0, progress=False, progress_color="FFE500", audio=False,
                 music_path=None, logo_path=None, color=False, sfx_path=None, emojis=(), logo_pos="tr",
-                logo_size=0.16, logo_opacity=0.88, voice_vol=1.0, music_vol=0.22, sfx_vol=0.45):
+                logo_size=0.16, logo_opacity=0.88, voice_vol=1.0, music_vol=0.22, sfx_vol=0.45, hdr=False, fps=None):
     """Собирает готовый клип. pieces — план из plan_pieces (без него — один кусок start..end).
     emojis — [(t_start, t_end, png, x, y)]; sfx_path — дорожка звуковых эффектов (wav)."""
     os.makedirs(workdir, exist_ok=True)
     out_w, out_h = frame_size(aspect)
+    fps = int(fps or FPS)  # 60 к/с для спорта, если исходник снят в 60 — движение плавнее
     if not pieces:
         pieces = [{"a": start, "b": end, "o": 0.0, "zoom": 1.0, "gap_before": False, "cx": 0.5}]
     tag = f"{os.getpid()}_{int(start * 1000)}"
@@ -792,17 +833,17 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         d = p["b"] - p["a"]
         sp = max(0.25, min(1.0, p.get("speed", 1.0)))
         vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0), color=color,
-                           path=p.get("path"), cw=p.get("cw"), speed=sp)
+                           path=p.get("path"), cw=p.get("cw"), speed=sp, hdr=hdr, fps=fps)
         af = "aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
         if sp < 0.999:  # замедленный повтор: кадры растягиваем, звук тише и медленнее (под «бум»)
-            vf = f"setpts=PTS/{sp:.3f},fps={FPS}," + vf
+            vf = f"setpts=PTS/{sp:.3f},fps={fps}," + vf
             af += f",atempo={max(0.5, sp):.3f},volume=0.45"
             d = d / sp
         if p.get("gap_before") or (n + 1 < len(pieces) and pieces[n + 1].get("gap_before")):
             af += f",afade=t=in:d=0.012,afade=t=out:st={max(0.0, d - 0.015):.3f}:d=0.015"
         _run(["ffmpeg", "-y", "-v", "error", "-ss", f"{p['a']:.3f}", "-i", os.path.abspath(src), "-t", f"{d:.3f}",
               "-filter_complex", f"[0:v]{vf}[vout];[0:a]{af}[aout]", "-map", "[vout]", "-map", "[aout]",
-              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "15", "-g", str(FPS),
+              "-c:v", "libx264", "-preset", "ultrafast", "-crf", "10", "-g", str(fps),
               "-c:a", "pcm_s16le", piece])
         listing.append(f"file '{piece}'")
     list_path = os.path.join(workdir, f"list_{tag}.txt")
@@ -822,7 +863,7 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     idx = 1
     if progress:
         ph = max(8, int(out_h * 0.007))
-        graph.append(f"color=c=0x{progress_color.lstrip('#')}:s={out_w}x{ph}:r={FPS}:d={total + 0.5:.3f}[pb]")
+        graph.append(f"color=c=0x{progress_color.lstrip('#')}:s={out_w}x{ph}:r={fps}:d={total + 0.5:.3f}[pb]")
         # в 9:16 низ закрыт интерфейсом Instagram (у него своя полоска) — наш прогресс-бар сверху
         py = "0" if out_h > out_w else "H-h"
         graph.append(f"[{vlast}][pb]overlay=x='-W+W*t/{max(total, 0.1):.3f}':y={py}:eval=frame:shortest=0[v1]")
@@ -876,8 +917,10 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         graph.append(f"[{alast}]{achain}{fade}aresample=44100[a]")
     cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph),
            "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
-           "-c:v", "libx264", "-preset", os.getenv("X264_PRESET", "veryfast"), "-crf", "20", "-pix_fmt", "yuv420p",
-           "-r", str(FPS), "-c:a", "aac", "-b:a", "160k", "-ar", "44100", "-movflags", "+faststart",
+           # качество под Instagram: он всё равно пережимает, поэтому отдаём ему максимально чистую картинку
+           "-c:v", "libx264", "-preset", os.getenv("X264_PRESET", "faster"), "-crf", os.getenv("X264_CRF", "17"),
+           "-profile:v", "high", "-level", "4.2", "-maxrate", "16M", "-bufsize", "32M", "-pix_fmt", "yuv420p",
+           "-r", str(fps), "-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-movflags", "+faststart",
            os.path.abspath(out_path)]
     try:
         _run(cmd, cwd=workdir)

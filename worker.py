@@ -313,7 +313,8 @@ def render_one(ctx: Ctx, c: dict, name: str):
                        music_path=music if pl["music_on"] else None,
                        logo_path=logo if pl["logo_on"] else None, color=pl["filter"], sfx_path=sfx, emojis=emojis,
                        logo_pos=pl["logo_pos"], logo_size=pl["logo_size"], logo_opacity=pl["logo_opacity"],
-                       voice_vol=pl["voice"], music_vol=pl["music_vol"], sfx_vol=pl["sfx_vol"])
+                       voice_vol=pl["voice"], music_vol=pl["music_vol"], sfx_vol=pl["sfx_vol"],
+                       hdr=bool(ctx.info.get("hdr")), fps=60 if (ctx.info.get("fps") or 0) >= 49 else 30)
     at = min(1.5, total / 3)
     thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
     cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))
