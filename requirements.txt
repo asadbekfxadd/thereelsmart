@@ -7,3 +7,5 @@ gdown>=5.2
 requests>=2.32
 python-dotenv>=1.0
 yt-dlp>=2026.1.1
+opencv-python-headless>=4.10,<5   # AI-кадр: поиск лица (в 5.x нет встроенных haar-каскадов)
+numpy>=1.26

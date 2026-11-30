@@ -1,0 +1,17 @@
+{# Общие кусочки интерфейса: превью стиля субтитров, иконка формата, переключатель #}
+{% macro style_preview(name, sample=None, small=False) -%}
+<span class="sp sp-{{ name }}{{ ' sm' if small }}" aria-hidden="true"><span class="sp-bg"></span><span class="sp-text" data-words="{{ sample or ('Bu juda muhim gap' if lang == 'uz' else 'Это очень важно') }}"></span></span>
+{%- endmacro %}
+
+{% macro aspect_icon(a) -%}
+{% set dims = {'9:16': (18, 32), '4:5': (24, 30), '1:1': (28, 28), '16:9': (34, 19)} %}{% set d = dims[a] %}
+<span class="ar-ico" style="width:{{ d[0] }}px;height:{{ d[1] }}px" aria-hidden="true"></span>
+{%- endmacro %}
+
+{% macro switch(name, label, hint='', checked=False) -%}
+<label class="switch"><input type="checkbox" name="{{ name }}" value="1" {{ 'checked' if checked }}><span class="sw" aria-hidden="true"></span><span><b>{{ label }}</b>{% if hint %}<span class="hint">{{ hint }}</span>{% endif %}</span></label>
+{%- endmacro %}
+
+{% macro ring(score, size=58) -%}
+<span class="ring" style="--v:{{ score }};--s:{{ size }}px" role="img" aria-label="{{ t('score') }} {{ score }}"><b>{{ score }}</b></span>
+{%- endmacro %}

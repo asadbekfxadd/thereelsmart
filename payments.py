@@ -72,6 +72,13 @@ def mark_paid(s, order: Order):
     user = s.get(User, order.user_id)
     grant_plan(s, user, order.plan)
     order.status, order.paid_at = "paid", utcnow()
+    if user.referred_by and not user.ref_rewarded and order.provider != "manual":
+        # первая оплата приглашённого друга — бонус тому, кто пригласил
+        from config import REF_BONUS
+        ref = s.get(User, user.referred_by)
+        if ref:
+            ref.minutes_left = max(ref.minutes_left, 0) + REF_BONUS
+        user.ref_rewarded = True
 
 
 def revoke(s, order: Order):

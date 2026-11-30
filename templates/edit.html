@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_macros.html" import style_preview, switch with context %}
+{% block title %}{{ t('editor') }} — {{ clip.title }} — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap">
+  <div class="page-head">
+    <div><a class="small" href="{{ url_for('job_page', job_id=job.id) }}#clip-{{ clip.id }}">← {{ t('back') }}</a><h1>{{ t('editor') }}</h1></div>
+    <div class="row"><span class="muted small" id="ed-dur"></span><button class="btn" id="ed-save" {{ '' if editable else 'disabled' }}>{{ t('save_rerender') }}</button></div>
+  </div>
+  {% if not editable %}<div class="flash error">{{ t('edit_unavailable') }}</div>{% endif %}
+  <div class="editor" id="editor" data-save="{{ url_for('clip_edit_save', clip_id=clip.id) }}">
+    <div class="ed-preview">
+      <video controls playsinline preload="metadata" poster="{{ storage_url(clip.thumb_key) }}" src="{{ storage_url(clip.video_key) }}" class="ar-{{ job.aspect|replace(':', '-') }}"></video>
+      <p class="hint">{{ t('ed_preview_hint') }}</p>
+    </div>
+    <div class="ed-side">
+      <div class="panel">
+        <div class="field"><label for="ed-title">{{ t('hook_title') }}</label><input id="ed-title" type="text" maxlength="120"></div>
+        <label>{{ t('trim') }}</label>
+        <div class="trim" id="trim">
+          <div class="trim-track"><i id="trim-sel"></i></div>
+          <input type="range" id="trim-a" step="0.1" aria-label="{{ t('trim_start') }}">
+          <input type="range" id="trim-b" step="0.1" aria-label="{{ t('trim_end') }}">
+        </div>
+        <div class="trim-nums">
+          <div><span class="small muted">{{ t('trim_start') }}</span><div class="row"><button type="button" class="btn ghost small" data-nudge="a:-0.5">−0.5</button><b id="ta"></b><button type="button" class="btn ghost small" data-nudge="a:0.5">+0.5</button></div></div>
+          <div><span class="small muted">{{ t('trim_end') }}</span><div class="row"><button type="button" class="btn ghost small" data-nudge="b:-0.5">−0.5</button><b id="tb"></b><button type="button" class="btn ghost small" data-nudge="b:0.5">+0.5</button></div></div>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="row between"><label style="margin:0">{{ t('ed_text') }}</label><span class="hint" style="margin:0">{{ t('ed_text_hint') }}</span></div>
+        <div class="words" id="words" aria-label="{{ t('ed_text') }}"></div>
+        <div class="word-tool" id="word-tool" hidden>
+          <input type="text" id="wt-text" maxlength="60" aria-label="{{ t('ed_word') }}">
+          <button type="button" class="btn ghost small" id="wt-del">{{ t('ed_cut') }}</button>
+          <button type="button" class="btn ghost small" id="wt-reset">{{ t('ed_reset') }}</button>
+        </div>
+      </div>
+
+      <div class="panel">
+        <label>{{ t('caption_style') }}</label>
+        <div class="styles compact" role="radiogroup">
+          {% for s in styles %}<label class="style-card"><input type="radio" name="ed-style" value="{{ s }}" {{ 'checked' if s == data.style }}>{{ style_preview(s, small=True) }}<span class="sc-name">{{ t('style_' ~ s) }}</span></label>{% endfor %}
+        </div>
+        <label style="margin-top:18px">{{ t('hook') }}</label>
+        <div class="seg text">{% for h in ['full','intro','off'] %}<label><input type="radio" name="ed-hook" value="{{ h }}" {{ 'checked' if h == data.options.hook }}><span>{{ t('hook_' ~ h) }}</span></label>{% endfor %}</div>
+        <div class="switches" style="margin-top:18px" id="ed-opts">
+          {% for k in option_flags %}{{ switch(k, t('opt_' ~ k), '', data.options.get(k)) }}{% endfor %}
+        </div>
+      </div>
+    </div>
+  </div>
+</div></section>
+<script id="ed-data" type="application/json">{{ data|tojson }}</script>
+<script>window.I18N = {sec: "{{ t('sec') }}", restore: "{{ t('ed_restore') }}", cut: "{{ t('ed_cut') }}", busy: "{{ t('saving') }}"};</script>
+{% endblock %}

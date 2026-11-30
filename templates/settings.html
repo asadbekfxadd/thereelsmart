@@ -1,8 +1,10 @@
 {% extends "base.html" %}
+{% from "_macros.html" import style_preview, aspect_icon with context %}
 {% block title %}{{ t('settings_title') }} — {{ brand }}{% endblock %}
 {% block content %}
-<section class="page"><div class="wrap" style="max-width:760px">
+<section class="page"><div class="wrap" style="max-width:860px">
   <div class="page-head"><h1>{{ t('settings_title') }}</h1></div>
+
   <div class="panel" style="margin-bottom:20px">
     <h3>{{ t('ig_title') }}</h3>
     {% if ig %}
@@ -15,6 +17,60 @@
       <p class="muted">{{ t('ig_not_configured') }}</p>
     {% endif %}
   </div>
+
+  <div class="panel" style="margin-bottom:20px">
+    <h3>{{ t('tg_title') }}</h3>
+    {% if user.tg_chat_id %}
+      <p>{{ t('tg_on') }}</p>
+      <form method="post" action="{{ url_for('tg_disconnect') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+    {% elif tg_ready %}
+      <p class="muted">{{ t('tg_d') }}</p>
+      <a class="btn" href="{{ url_for('tg_connect') }}" target="_blank" rel="noopener">{{ t('tg_connect') }}</a>
+    {% else %}
+      <p class="muted">{{ t('tg_not_configured') }}</p>
+    {% endif %}
+  </div>
+
+  <form class="panel" id="brand" style="margin-bottom:20px" method="post" action="{{ url_for('settings_brand') }}" enctype="multipart/form-data">
+    <input type="hidden" name="csrf" value="{{ csrf }}">
+    <h3>{{ t('brand_title') }}</h3>
+    <p class="muted small">{{ t('brand_d') }}</p>
+    <div class="grid2">
+      <div class="field"><label for="b-handle">{{ t('brand_handle') }}</label><input id="b-handle" name="handle" type="text" value="{{ bk.get('handle', '') }}" placeholder="@username"></div>
+      <div class="field"><label for="b-color">{{ t('brand_color') }}</label>
+        <div class="row"><input id="b-color" name="color" type="color" value="{{ bk.get('color') or '#FFE500' }}" class="color"><span class="hint" style="margin:0">{{ t('brand_color_d') }}</span></div></div>
+    </div>
+    <div class="grid2">
+      <div class="field"><label for="b-logo">{{ t('brand_logo') }}</label>
+        {% if bk.get('logo_key') %}<div class="asset"><img src="{{ storage_url(bk.logo_key) }}" alt=""><label class="small"><input type="checkbox" name="remove_logo" value="1"> {{ t('remove') }}</label></div>{% endif %}
+        <input id="b-logo" name="logo" type="file" accept="image/png,image/jpeg,image/webp"><div class="hint">{{ t('brand_logo_d') }}</div></div>
+      <div class="field"><label for="b-music">{{ t('brand_music') }}</label>
+        {% if bk.get('music_key') %}<div class="asset"><audio controls src="{{ storage_url(bk.music_key) }}"></audio><label class="small"><input type="checkbox" name="remove_music" value="1"> {{ t('remove') }}</label></div>{% endif %}
+        <input id="b-music" name="music" type="file" accept="audio/*"><div class="hint">{{ t('brand_music_d') }}</div></div>
+    </div>
+    <div class="field"><label>{{ t('brand_style') }}</label>
+      <div class="styles compact" role="radiogroup">
+        {% for s in styles %}<label class="style-card"><input type="radio" name="style" value="{{ s }}" {{ 'checked' if s == (bk.get('style') or 'karaoke') }}>{{ style_preview(s, small=True) }}<span class="sc-name">{{ t('style_' ~ s) }}</span></label>{% endfor %}
+      </div></div>
+    <div class="grid2">
+      <div class="field"><label>{{ t('aspect') }}</label>
+        <div class="seg">{% for a in aspects %}<label><input type="radio" name="aspect" value="{{ a }}" {{ 'checked' if a == (bk.get('aspect') or '9:16') }}>{{ aspect_icon(a) }}<span>{{ a }}</span></label>{% endfor %}</div></div>
+      <div class="field"><label for="b-layout">{{ t('layout') }}</label>
+        <select id="b-layout" name="layout">{% for l in layouts %}<option value="{{ l }}" {{ 'selected' if l == (bk.get('layout') or 'face') }}>{{ t('layout_' ~ l) }}</option>{% endfor %}</select></div>
+    </div>
+    <div class="field"><label for="b-vocab">{{ t('vocab') }}</label>
+      <textarea id="b-vocab" name="vocabulary" placeholder="{{ t('vocab_ph') }}" style="min-height:80px">{{ bk.get('vocabulary', '') }}</textarea>
+      <div class="hint">{{ t('vocab_d') }}</div></div>
+    <button class="btn">{{ t('save') }}</button>
+  </form>
+
+  <div class="panel refer-big" id="refer" style="margin-bottom:20px">
+    <h3>{{ t('ref_title', n=ref_bonus) }}</h3>
+    <p class="muted">{{ t('ref_d', n=ref_bonus, m=ref_bonus_new) }}</p>
+    <div class="row"><input type="text" readonly value="{{ ref_link }}" id="ref-link" style="flex:1"><button type="button" class="btn small" data-copy="ref-link" data-done="{{ t('copied') }}">{{ t('copy') }}</button></div>
+    <p class="small muted" style="margin-top:10px">{{ t('ref_count', n=ref_count) }}</p>
+  </div>
+
   <div class="panel">
     <h3>{{ t('lang_title') }}</h3>
     <div class="row" style="display:flex;gap:10px">

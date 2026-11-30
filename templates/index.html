@@ -1,15 +1,20 @@
 {% extends "base.html" %}
+{% from "_macros.html" import style_preview with context %}
 {% block title %}{{ brand }} — {{ t('hero_title') }}{% endblock %}
 {% block content %}
 <section class="hero">
   <div class="wrap">
     <div>
+      <span class="kicker">{{ t('hero_kicker') }}</span>
       <h1>{{ t('hero_title') }}</h1>
       <p class="lead">{{ t('hero_sub') }}</p>
       <div class="cta">
         <a class="btn big" href="{{ url_for('register') }}">{{ t('hero_cta') }}</a>
         <span class="note">{{ t('hero_note', n=free_minutes) }}</span>
       </div>
+      <ul class="proof">
+        <li>{{ t('proof_1') }}</li><li>{{ t('proof_2') }}</li><li>{{ t('proof_3') }}</li>
+      </ul>
     </div>
     <div class="reel" aria-hidden="true">
       <div class="bg"></div>
@@ -17,6 +22,8 @@
       <div class="title">{{ 'Jamoa — biznesning yuragi' if lang == 'uz' else 'Команда — сердце бизнеса' }}</div>
       <div class="subs" id="demo-subs" data-text="{{ 'Agar jamoa kuchli bo‘lsa hamma narsa bo‘ladi' if lang == 'uz' else 'Если команда сильная всё получится' }}"></div>
       <div class="ui"><span></span><span></span><span></span></div>
+      <div class="pbar"><i></i></div>
+      <div class="vscore"><b>94</b><span>{{ t('score') }}</span></div>
     </div>
   </div>
 </section>
@@ -32,16 +39,53 @@
   </div>
 </section>
 
+<section class="section dark" id="styles">
+  <div class="wrap">
+    <h2>{{ t('gallery_title') }}</h2>
+    <p class="lead-s">{{ t('gallery_sub') }}</p>
+    <div class="gallery">
+      {% for s in styles %}<figure>{{ style_preview(s) }}<figcaption>{{ t('style_' ~ s) }}</figcaption></figure>{% endfor %}
+    </div>
+  </div>
+</section>
+
 <section class="section">
   <div class="wrap">
     <h2>{{ t('feat_title') }}</h2>
-    <ul class="features">
-      {% for i in range(1, 7) %}<li>{{ t('feat_' ~ i) }}</li>{% endfor %}
-    </ul>
+    <div class="fgrid">
+      {% for k in ['moments','reframe','cuts','zoom','styles','translate','brand','editor','post','analytics','telegram','formats'] %}
+      <div class="fcard"><span class="fi fi-{{ k }}" aria-hidden="true"></span><h3>{{ t('f_' ~ k) }}</h3><p>{{ t('f_' ~ k ~ '_d') }}</p></div>
+      {% endfor %}
+    </div>
   </div>
 </section>
 
 <section class="section alt">
+  <div class="wrap ba">
+    <div>
+      <h2>{{ t('ba_title') }}</h2>
+      <p class="muted">{{ t('ba_sub') }}</p>
+    </div>
+    <div class="timeline" aria-hidden="true">
+      <div class="tl-row"><span class="tl-l">{{ t('ba_before') }}</span><div class="tl">
+        <i class="sp1"></i><i class="gap"></i><i class="sp2"></i><i class="um"></i><i class="sp3"></i><i class="gap"></i><i class="sp4"></i></div></div>
+      <div class="tl-row"><span class="tl-l">{{ t('ba_after') }}</span><div class="tl after">
+        <i class="sp1"></i><i class="sp2 z"></i><i class="sp3"></i><i class="sp4 z"></i></div></div>
+      <div class="tl-key small muted"><span class="k sp"></span>{{ t('ba_speech') }} <span class="k gap"></span>{{ t('ba_pause') }} <span class="k um"></span>{{ t('ba_filler') }} <span class="k z"></span>{{ t('ba_zoom') }}</div>
+    </div>
+  </div>
+</section>
+
+<section class="section">
+  <div class="wrap">
+    <h2>{{ t('who_title') }}</h2>
+    <div class="who">
+      {% for k in ['podcast','expert','business','blogger'] %}<div><h3>{{ t('who_' ~ k) }}</h3><p class="muted">{{ t('who_' ~ k ~ '_d') }}</p></div>{% endfor %}
+    </div>
+  </div>
+</section>
+
+<section class="section alt" id="pricing">
   <div class="wrap">
     <h2>{{ t('pricing_title') }}</h2>
     <p class="muted">{{ t('pricing_sub') }}</p>
@@ -52,9 +96,16 @@
 <section class="section">
   <div class="wrap faq">
     <h2>{{ t('faq_title') }}</h2>
-    {% for i in range(1, 5) %}
+    {% for i in range(1, 8) %}
     <details><summary>{{ t('faq_' ~ i ~ '_q') }}</summary><p>{{ t('faq_' ~ i ~ '_a') }}</p></details>
     {% endfor %}
+  </div>
+</section>
+
+<section class="section band">
+  <div class="wrap">
+    <h2>{{ t('band_title') }}</h2>
+    <a class="btn big light" href="{{ url_for('register') }}">{{ t('hero_cta') }}</a>
   </div>
 </section>
 {% endblock %}

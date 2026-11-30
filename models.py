@@ -2,8 +2,11 @@
 
 from datetime import datetime, timedelta, timezone
 
+import logging
+import secrets
+
 from sqlalchemy import (JSON, BigInteger, Boolean, DateTime, Float, ForeignKey, Integer, String, Text, create_engine,
-                        func, select)
+                        func, inspect, select, text)
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship, sessionmaker
 
 from config import DATABASE_URL, FREE_MINUTES
@@ -31,6 +34,13 @@ class User(Base):
     plan: Mapped[str] = mapped_column(String(20), default="free")
     plan_until: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     is_blocked: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Бренд-кит: {handle, color, style, logo_key, logo_pos, music_key, vocabulary, aspect, layout}
+    brand: Mapped[dict] = mapped_column(JSON, default=dict)
+    tg_chat_id: Mapped[str] = mapped_column(String(32), default="")
+    tg_link_token: Mapped[str] = mapped_column(String(32), default="")
+    ref_code: Mapped[str] = mapped_column(String(16), default="", index=True)
+    referred_by: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    ref_rewarded: Mapped[bool] = mapped_column(Boolean, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     jobs: Mapped[list["Job"]] = relationship(back_populates="user", order_by="Job.id.desc()")
@@ -39,6 +49,9 @@ class User(Base):
     @property
     def plan_active(self) -> bool:
         return bool(self.plan_until and self.plan_until > utcnow())
+
+    def b(self, key, default=None):
+        return (self.brand or {}).get(key) or default
 
 
 class Job(Base):
@@ -54,7 +67,12 @@ class Job(Base):
     clips_wanted: Mapped[int] = mapped_column(Integer, default=5)
     clip_length: Mapped[str] = mapped_column(String(10), default="auto")  # auto | short(15-30) | medium(30-60) | long(60-90)
     sub_lang: Mapped[str] = mapped_column(String(10), default="orig")      # orig | uz | ru
-    layout: Mapped[str] = mapped_column(String(10), default="blur")        # blur | crop
+    layout: Mapped[str] = mapped_column(String(10), default="blur")        # blur | crop | face
+    aspect: Mapped[str] = mapped_column(String(6), default="9:16")          # 9:16 | 4:5 | 1:1 | 16:9
+    caption_style: Mapped[str] = mapped_column(String(20), default="karaoke")
+    # Доп. обработка: {jumpcuts, fillers, zoom, progress, audio, music, brand, hook, range_start, range_end}
+    options: Mapped[dict] = mapped_column(JSON, default=dict)
+    source_store_key: Mapped[str] = mapped_column(Text, default="")  # исходник для перемонтажа (хранится N часов)
     status: Mapped[str] = mapped_column(String(20), default="queued", index=True)
     # queued → downloading → transcribing → selecting → rendering → done | failed
     progress: Mapped[int] = mapped_column(Integer, default=0)
@@ -83,6 +101,15 @@ class Clip(Base):
     score: Mapped[int] = mapped_column(Integer, default=0)
     video_key: Mapped[str] = mapped_column(Text, default="")
     thumb_key: Mapped[str] = mapped_column(Text, default="")
+    cover_key: Mapped[str] = mapped_column(Text, default="")
+    # {hook, flow, value, trend, reason} — разбор виральности от AI
+    details: Mapped[dict] = mapped_column(JSON, default=dict)
+    keywords: Mapped[list] = mapped_column(JSON, default=list)
+    # Правки из редактора: {start, end, title, style, words: {"idx": {"text", "del"}}, options: {...}}
+    edits: Mapped[dict] = mapped_column(JSON, default=dict)
+    render_status: Mapped[str] = mapped_column(String(12), default="ready", index=True)  # ready|queued|rendering|failed
+    render_error: Mapped[str] = mapped_column(Text, default="")
+    version: Mapped[int] = mapped_column(Integer, default=1)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     job: Mapped[Job] = relationship(back_populates="clips")
@@ -126,6 +153,9 @@ class Post(Base):
     permalink: Mapped[str] = mapped_column(Text, default="")
     error: Mapped[str] = mapped_column(Text, default="")
     attempts: Mapped[int] = mapped_column(Integer, default=0)
+    insights: Mapped[dict] = mapped_column(JSON, default=dict)   # {views, reach, likes, comments, shares, saved}
+    insights_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    published_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
 
     clip: Mapped[Clip] = relationship(back_populates="posts")
@@ -152,6 +182,47 @@ class Order(Base):
 
 def init_db():
     Base.metadata.create_all(engine)
+    migrate()
+
+
+def migrate():
+    """create_all не добавляет колонки в существующие таблицы — дописываем новые сами (без Alembic)."""
+    insp = inspect(engine)
+    added = []
+    with engine.begin() as conn:
+        for table in Base.metadata.sorted_tables:
+            if not insp.has_table(table.name):
+                continue
+            have = {c["name"] for c in insp.get_columns(table.name)}
+            for col in table.columns:
+                if col.name in have:
+                    continue
+                ddl = col.type.compile(engine.dialect)
+                default = _sql_default(col)
+                conn.execute(text(f'ALTER TABLE {table.name} ADD COLUMN {col.name} {ddl}'
+                                  + (f" DEFAULT {default}" if default is not None else "")))
+                added.append(f"{table.name}.{col.name}")
+    if added:
+        logging.getLogger("models").info("migrated columns: %s", ", ".join(added))
+
+
+def _sql_default(col):
+    d = col.default.arg if col.default is not None and not callable(col.default.arg) else None
+    if d is None:
+        if isinstance(col.type, JSON):
+            return "'{}'" if col.name not in ("keywords", "hashtags") else "'[]'"
+        return None
+    if isinstance(d, bool):
+        return "TRUE" if d else "FALSE"
+    if isinstance(d, (int, float)):
+        return str(d)
+    if isinstance(d, (dict, list)) or callable(d):
+        return "'{}'" if not isinstance(d, list) else "'[]'"
+    return "'" + str(d).replace("'", "''") + "'"
+
+
+def new_ref_code():
+    return secrets.token_urlsafe(6).replace("-", "x").replace("_", "y")[:8]
 
 
 def grant_plan(s, user: User, plan: str, extra_minutes: float = 0):

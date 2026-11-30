@@ -1,16 +1,21 @@
 {% extends "base.html" %}
 {% from "_status.html" import status with context %}
+{% from "_macros.html" import ring with context %}
 {% block title %}{{ job.source_name }} — {{ brand }}{% endblock %}
 {% block content %}
 <section class="page"><div class="wrap">
   <div class="page-head">
-    <div><h1>{{ t('job_title') }}</h1><div class="muted">{{ job.source_name }}{% if job.duration_sec %}, {{ (job.duration_sec / 60)|round(0)|int }} {{ t('minutes') }}{% endif %}</div></div>
+    <div><h1>{{ t('job_title') }}</h1><div class="muted">{{ job.source_name }}{% if job.duration_sec %} · {{ fmt_time(job.duration_sec) }}{% endif %} · {{ job.aspect }} · {{ t('style_' ~ job.caption_style) }}</div></div>
     {{ status(job) }}
   </div>
   {% if job.prompt %}<p class="muted"><b>{{ t('your_request') }}:</b> {{ job.prompt }}</p>{% endif %}
 
   {% if job.status not in ('done', 'failed') %}
   <div class="panel progress-panel" id="progress" data-url="{{ url_for('job_status', job_id=job.id) }}">
+    <ol class="pipeline">
+      {% set order = ['queued','downloading','transcribing','selecting','rendering'] %}
+      {% for st in order %}<li class="{{ 'on' if st == job.status else ('past' if order.index(job.status) > loop.index0 else '') }}" data-st="{{ st }}">{{ t('st_' ~ st) }}</li>{% endfor %}
+    </ol>
     <p id="progress-label"><b>{{ t('st_' ~ job.status) }}</b></p>
     <div class="bar"><i style="width: {{ job.progress }}%"></i></div>
     <p class="muted small" style="margin:12px 0 0">{{ t('job_processing') }}</p>
@@ -21,22 +26,72 @@
   {% endif %}
 
   {% if job.clips %}
+  <div class="toolbar panel">
+    <a class="btn small" href="{{ url_for('job_zip', job_id=job.id) }}">{{ t('download_all') }}</a>
+    {% if ig %}
+    <details class="inline-pop">
+      <summary class="btn ghost small">{{ t('schedule_all') }}</summary>
+      <form method="post" action="{{ url_for('schedule_all', job_id=job.id) }}" class="pop">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <p class="small muted">{{ t('schedule_all_d') }}</p>
+        <div class="grid3">
+          <div class="field"><label for="sa-date">{{ t('start_date') }}</label><input id="sa-date" type="date" name="date" value="{{ tomorrow }}" required></div>
+          <div class="field"><label for="sa-time">{{ t('post_time') }}</label><input id="sa-time" type="time" name="time" value="19:00" required></div>
+          <div class="field"><label for="sa-every">{{ t('every_days') }}</label><select id="sa-every" name="every">{% for n in [1,2,3,7] %}<option value="{{ n }}">{{ t('every_' ~ n) }}</option>{% endfor %}</select></div>
+        </div>
+        <button class="btn small">{{ t('schedule_go') }}</button>
+      </form>
+    </details>
+    {% else %}
+    <a class="btn ghost small" href="{{ url_for('settings') }}">{{ t('connect_ig_first') }}</a>
+    {% endif %}
+    <span class="muted small grow">{% if editable %}{{ t('edit_window') }}{% else %}{{ t('edit_expired') }}{% endif %}</span>
+  </div>
+
   <div class="clips">
-    {% for c in job.clips %}{% set post = posts.get(c.id) %}
-    <article class="clip" id="clip-{{ c.id }}">
-      <video controls preload="metadata" playsinline poster="{{ storage_url(c.thumb_key) }}" src="{{ storage_url(c.video_key) }}"></video>
+    {% for c in job.clips %}{% set post = posts.get(c.id) %}{% set busy = c.render_status in ('queued', 'rendering') %}
+    <article class="clip{{ ' busy' if busy }}" id="clip-{{ c.id }}" {% if busy %}data-state="{{ url_for('clip_state', clip_id=c.id) }}"{% endif %}>
+      <div class="clip-media">
+        <video controls preload="metadata" playsinline poster="{{ storage_url(c.thumb_key) }}" src="{{ storage_url(c.video_key) }}" class="ar-{{ job.aspect|replace(':', '-') }}"></video>
+        <span class="rank">#{{ loop.index }}</span>
+        {% if busy %}<div class="veil"><span class="spinner" aria-hidden="true"></span>{{ t('rerendering') }}</div>{% endif %}
+      </div>
       <div class="body">
-        <h3>{{ c.title or ('Klip ' ~ loop.index) }}</h3>
-        <div class="meta"><span>{{ c.duration }} s</span><span class="score">{{ t('score') }}: <b>{{ c.score }}</b>/100</span></div>
+        <div class="clip-head">
+          {{ ring(c.score) }}
+          <div><h3>{{ c.title or ('Klip ' ~ loop.index) }}</h3>
+            <div class="meta"><span>{{ c.duration }} s</span><span>{{ fmt_time(c.start) }}–{{ fmt_time(c.end) }}</span>{% if c.version > 1 %}<span>v{{ c.version }}</span>{% endif %}</div></div>
+        </div>
+        {% if c.render_status == 'failed' %}<div class="post-state failed">{{ t('rerender_failed') }}: {{ c.render_error }}</div>{% endif %}
+        {% if c.details %}
+        <details class="why">
+          <summary>{{ t('why_clip') }}</summary>
+          <div class="axes">
+            {% for k in ['hook','flow','value','trend'] %}<div class="axis"><span>{{ t('ax_' ~ k) }}</span><i style="--v:{{ c.details.get(k, 0) }}"></i><b>{{ c.details.get(k, 0) }}</b></div>{% endfor %}
+          </div>
+          {% if c.details.reason %}<p class="small">{{ c.details.reason }}</p>{% endif %}
+          {% if c.keywords %}<div class="kw">{% for k in c.keywords %}<span>{{ k }}</span>{% endfor %}</div>{% endif %}
+        </details>
+        {% endif %}
         <label for="cap-{{ c.id }}" class="small">{{ t('caption') }}</label>
         <textarea id="cap-{{ c.id }}" data-save="{{ url_for('clip_caption', clip_id=c.id) }}">{{ c.full_caption }}</textarea>
         <div class="row">
           <a class="btn small" href="{{ url_for('clip_download', clip_id=c.id) }}">{{ t('download') }}</a>
+          {% if editable %}<a class="btn ghost small" href="{{ url_for('clip_edit', clip_id=c.id) }}">{{ t('edit') }}</a>{% endif %}
           <button type="button" class="btn ghost small" data-copy="cap-{{ c.id }}" data-done="{{ t('copied') }}">{{ t('copy') }}</button>
+          <details class="inline-pop ai-pop">
+            <summary class="btn ghost small">✦ AI</summary>
+            <div class="pop">
+              <p class="small muted">{{ t('ai_rewrite_d') }}</p>
+              <div class="chips">{% for tone in ['viral','expert','funny','sales'] %}<button type="button" class="chip" data-ai="{{ url_for('clip_ai', clip_id=c.id) }}" data-tone="{{ tone }}" data-target="cap-{{ c.id }}">{{ t('tone_' ~ tone) }}</button>{% endfor %}</div>
+              <p class="small ai-title" hidden></p>
+            </div>
+          </details>
         </div>
         {% if post %}
           <div class="post-state {{ post.status }}">
             {% if post.status == 'published' %}{{ t('post_published') }}{% if post.permalink %}: <a href="{{ post.permalink }}" target="_blank" rel="noopener">{{ t('open_post') }}</a>{% endif %}
+              {% if post.insights %}<span class="ins">▶ {{ compact(post.insights.get('views') or post.insights.get('reach')) }} · ♥ {{ compact(post.insights.get('likes')) }}</span>{% endif %}
             {% elif post.status == 'failed' %}{{ t('post_failed') }}: {{ post.error }}
             {% else %}{{ t('post_queued') }}: {{ local(post.scheduled_at) }}{% endif %}
           </div>

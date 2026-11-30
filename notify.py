@@ -10,7 +10,7 @@ import logging
 
 import requests
 
-from config import ADMIN_TG_BOT_TOKEN, ADMIN_TG_CHAT_IDS, BASE_URL, SECRET_KEY
+from config import ADMIN_TG_BOT_TOKEN, ADMIN_TG_CHAT_IDS, BASE_URL, SECRET_KEY, TG_BOT_USERNAME
 
 log = logging.getLogger("notify")
 API = f"https://api.telegram.org/bot{ADMIN_TG_BOT_TOKEN}" if ADMIN_TG_BOT_TOKEN else ""
@@ -18,6 +18,25 @@ API = f"https://api.telegram.org/bot{ADMIN_TG_BOT_TOKEN}" if ADMIN_TG_BOT_TOKEN 
 
 def enabled() -> bool:
     return bool(ADMIN_TG_BOT_TOKEN and ADMIN_TG_CHAT_IDS)
+
+
+def bot_enabled() -> bool:
+    """Бот есть — значит можно слать клиентам уведомления (после того, как они нажмут /start)."""
+    return bool(ADMIN_TG_BOT_TOKEN)
+
+
+_username = {"v": TG_BOT_USERNAME.lstrip("@") if TG_BOT_USERNAME else ""}
+
+
+def bot_username() -> str:
+    if not _username["v"] and bot_enabled():
+        res = _call("getMe") or {}
+        _username["v"] = (res.get("result") or {}).get("username", "")
+    return _username["v"]
+
+
+def send_user(chat_id, text):
+    _call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview="true")
 
 
 def webhook_secret() -> str:
@@ -39,10 +58,10 @@ def _call(method, files=None, **data):
 
 
 def setup_webhook():
-    if not enabled():
+    if not bot_enabled():
         return
     _call("setWebhook", url=f"{BASE_URL}/tg/webhook", secret_token=webhook_secret(),
-          allowed_updates='["callback_query"]', drop_pending_updates="false")
+          allowed_updates='["callback_query","message"]', drop_pending_updates="false")
 
 
 def send_text(text):

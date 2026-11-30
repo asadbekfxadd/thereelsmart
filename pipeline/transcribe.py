@@ -27,7 +27,7 @@ def extract_audio(src, out_path, start=0.0, duration=None):
     return out_path
 
 
-def _call_api(audio_path, language=None):
+def _call_api(audio_path, language=None, prompt=None):
     if not TRANSCRIBE_API_KEY:
         raise TranscribeError("Не задан TRANSCRIBE_API_KEY (Groq или OpenAI)")
     data = [("model", TRANSCRIBE_MODEL), ("response_format", "verbose_json"),
@@ -35,6 +35,8 @@ def _call_api(audio_path, language=None):
             ("temperature", "0")]
     if language:
         data.append(("language", language))
+    if prompt:  # словарь: имена, бренды, термины — Whisper пишет их правильно
+        data.append(("prompt", prompt[:800]))
     last = None
     for attempt in range(4):
         with open(audio_path, "rb") as f:
@@ -70,7 +72,7 @@ def _words_from_segments(segments):
     return words
 
 
-def transcribe(src, duration, workdir, language=None, on_progress=None):
+def transcribe(src, duration, workdir, language=None, on_progress=None, prompt=None):
     """→ {"language", "segments": [{start,end,text}], "words": [{start,end,word}]}"""
     segments, words, detected = [], [], language
     offset, n = 0.0, 0
@@ -79,7 +81,7 @@ def transcribe(src, duration, workdir, language=None, on_progress=None):
         length = min(CHUNK_SEC, duration - offset)
         part = os.path.join(workdir, f"audio_{n}.mp3")
         extract_audio(src, part, offset, length)
-        res = _call_api(part, language)
+        res = _call_api(part, language, prompt)
         detected = detected or res.get("language")
         for s in res.get("segments", []) or []:
             text = (s.get("text") or "").strip()

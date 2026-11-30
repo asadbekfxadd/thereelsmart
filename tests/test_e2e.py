@@ -58,7 +58,11 @@ SPEECH = ("Biznesda eng muhim narsa bu odamlar. Agar jamoa kuchli bo'lsa hamma n
           "Uchinchi maslahat: xatolardan qo'rqmang, ular sizni o'stiradi. ") * 3
 
 
-def fake_transcribe(src, duration, workdir, language=None, on_progress=None):
+CALLS = {"select": 0, "translate": 0}
+
+
+def fake_transcribe(src, duration, workdir, language=None, on_progress=None, prompt=None):
+    CALLS["vocab"] = prompt
     words, segs, t = [], [], 1.0
     for sent in re.split(r"(?<=[.:])\s+", SPEECH.strip()):
         ws = sent.split()
@@ -75,7 +79,6 @@ def fake_transcribe(src, duration, workdir, language=None, on_progress=None):
     return {"language": "uz", "segments": segs, "words": words}
 
 
-CALLS = {"select": 0, "translate": 0}
 
 
 def fake_select(segments, prompt, n, length, duration, out_lang):
@@ -83,7 +86,8 @@ def fake_select(segments, prompt, n, length, duration, out_lang):
     CALLS["last_prompt"] = prompt
     return [
         {"start": segments[0]["start"] + 0.2, "end": segments[6]["end"] - 0.1, "score": 91,
-         "title": "Jamoa — biznesning yuragi", "caption": "Eng muhim narsa — odamlar.", "hashtags": ["biznes", "#jamoa"]},
+         "title": "Jamoa — biznesning yuragi", "caption": "Eng muhim narsa — odamlar.", "hashtags": ["biznes", "#jamoa"],
+         "hook": 95, "flow": 80, "value": 88, "trend": 70, "reason": "Kuchli boshlanish", "keywords": ["Jamoa", "odamlar."]},
         {"start": segments[8]["start"], "end": segments[14]["end"], "score": 77, "title": "Xatolardan qo'rqmang",
          "caption": "Xato — bu o'sish.", "hashtags": ["motivatsiya"]},
         {"start": segments[9]["start"] + 1, "end": segments[13]["end"], "score": 60, "title": "overlap",
@@ -279,7 +283,9 @@ run_worker()
 with models.Session() as s:
     j = s.scalars(models.select(models.Job).order_by(models.Job.id.desc())).first()
     check(j.status == "done" and j.layout == "crop" and len(j.clips) == 2, "задача из загруженного файла (кроп)")
-    check(not os.path.exists(os.path.join(STORE, sign["key"])), "исходник удалён после обработки")
+    check(os.path.exists(os.path.join(STORE, sign["key"])) and j.source_store_key == sign["key"],
+          "исходник сохранён для перемонтажа")
+    UPLOAD_JOB = j.id
     shutil.copyfile(os.path.join(STORE, j.clips[0].video_key), "/tmp/rs/e2e_crop.mp4")
 
 # ================= PAYME =================
@@ -438,7 +444,7 @@ r = get(f"/instagram/callback?code=abc&state={state}")
 check(r.status_code == 302, "колбэк Instagram")
 check("@aziz_biz" in get("/settings").get_data(as_text=True), "Instagram подключён")
 IG = {"created": [], "published": 0}
-worker.instagram.create_reel_container = lambda uid, tok, url, cap: IG["created"].append((uid, tok, url, cap)) or "C1"
+worker.instagram.create_reel_container = lambda uid, tok, url, cap, cover_url=None: IG["created"].append((uid, tok, url, cap, cover_url)) or "C1"
 worker.instagram.container_status = lambda cid, tok: ("FINISHED", "")
 worker.instagram.publish_container = lambda uid, cid, tok: (IG.__setitem__("published", IG["published"] + 1) or ("M1", "https://instagram.com/reel/abc"))
 r = postf(f"/clips/{CLIP1}/publish", {"caption": "Post matni #biznes"})
@@ -498,6 +504,223 @@ with models.Session() as s:
     j = s.get(models.Job, rid)
     check(j.status == "done" and s.get(models.User, UID).minutes_left == BAL + 180,
           "после перезапуска задача доделана, минуты повторно не списаны")
+
+
+# ================= v2: стили, AI-кадр, джамп-каты, бренд-кит =================
+import io as _io  # noqa: E402
+import json as _json  # noqa: E402
+import zipfile as _zip  # noqa: E402
+
+from PIL import Image  # noqa: E402
+
+check(get("/new").status_code == 200 and "hormozi" in get("/new").get_data(as_text=True), "форма: стили субтитров")
+check("sp-beast" in get("/").get_data(as_text=True), "лендинг: галерея стилей")
+logo = _io.BytesIO()
+Image.new("RGBA", (300, 120), (31, 79, 216, 255)).save(logo, "PNG")
+music_path = os.path.join(tempfile.mkdtemp(), "m.mp3")
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "sine=frequency=500:duration=5", music_path], check=True)
+with open(music_path, "rb") as f:
+    mbytes = f.read()
+r = client.post("/settings/brand", data={"csrf": csrf(), "handle": "aziz_biz", "color": "#FF3366", "style": "hormozi",
+                                         "aspect": "4:5", "layout": "face", "vocabulary": "TheReelSmart, Li-Ning",
+                                         "logo": (_io.BytesIO(logo.getvalue()), "logo.png"),
+                                         "music": (_io.BytesIO(mbytes), "beat.mp3")},
+                content_type="multipart/form-data")
+with models.Session() as s:
+    b = s.get(models.User, UID).brand
+    check(r.status_code == 302 and b["handle"] == "@aziz_biz" and b["color"] == "#FF3366" and b["logo_key"]
+          and b["music_key"] and b["style"] == "hormozi", f"бренд-кит сохранён {b}")
+body = get("/new").get_data(as_text=True)
+check('value="hormozi" checked' in body and 'value="4:5" checked' in body, "форма открывается с настройками бренда")
+r = client.post("/settings/brand", data={"csrf": csrf(), "handle": "x", "logo": (_io.BytesIO(b"x"), "evil.exe")},
+                content_type="multipart/form-data", follow_redirects=True)
+check("mos emas" in r.get_data(as_text=True) or "не подходит" in r.get_data(as_text=True), "чужой тип файла отклонён")
+client.post("/settings/brand", data={"csrf": csrf(), "handle": "aziz_biz", "color": "#FF3366", "style": "hormozi",
+                                     "aspect": "4:5", "layout": "face", "vocabulary": "TheReelSmart, Li-Ning"},
+            content_type="multipart/form-data")
+
+
+def fake_transcribe_gaps(src, duration, workdir, language=None, on_progress=None, prompt=None):
+    """Речь с длинными паузами и словами-паразитами — для джамп-катов."""
+    CALLS["vocab"] = prompt
+    words, segs, t = [], [], 1.0
+    for n, sent in enumerate(re.split(r"(?<=[.:])\s+", SPEECH.strip())):
+        ws = sent.split()
+        if n % 2:
+            ws = ws[:2] + ["ээ"] + ws[2:]
+        s0 = t
+        for w in ws:
+            words.append({"word": w, "start": t, "end": t + 0.35})
+            t += 0.42
+        segs.append({"start": s0, "end": t - 0.07, "text": " ".join(ws)})
+        t += 1.6  # длинная пауза
+        if t > duration - 3:
+            break
+    return {"language": "uz", "segments": segs, "words": words}
+
+
+worker.transcribe.transcribe = fake_transcribe_gaps
+r = postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.com/file/d/1BrandJobTest1/view",
+                    "clips_wanted": "1", "clip_length": "medium", "aspect": "4:5", "layout": "face",
+                    "caption_style": "neon", "hook": "intro", "jumpcuts": "1", "fillers": "1", "zoom": "1",
+                    "progress": "1", "audio": "1", "brand": "1", "music": "1", "range_start": "0:05",
+                    "range_end": "1:05"}, headers={"Accept": "application/json"})
+BJ = int(r.get_json()["redirect"].rsplit("/", 1)[1])
+run_worker()
+worker.transcribe.transcribe = fake_transcribe
+with models.Session() as s:
+    j = s.get(models.Job, BJ)
+    check(j.status == "done" and j.aspect == "4:5" and j.caption_style == "neon" and j.options["jumpcuts"]
+          and j.options["range_end"] == 65, f"задача со всеми опциями: {j.status} {j.error}")
+    check(j.minutes_charged == 1 and 59 <= j.duration_sec <= 70, f"списана минута только за фрагмент ({j.duration_sec})")
+    check(CALLS["vocab"] == "TheReelSmart, Li-Ning", "словарь передан в распознавание речи")
+    c = j.clips[0]
+    BCLIP = c.id
+    info = source.probe(os.path.join(STORE, c.video_key))
+    check(info["width"] == 1080 and info["height"] == 1350, f"формат 4:5 {info}")
+    check(info["duration"] < (c.end - c.start) - 3, f"паузы и паразиты вырезаны: {info['duration']:.1f} < {c.end - c.start:.1f}")
+    check(os.path.exists(os.path.join(STORE, c.cover_key)), "обложка Reels сохранена")
+    check(j.source_store_key == f"sources/{BJ}.mp4" and os.path.exists(os.path.join(STORE, j.source_store_key)),
+          "фрагмент сохранён для перемонтажа")
+    shutil.copyfile(os.path.join(STORE, c.video_key), "/tmp/rs/e2e_brand.mp4")
+with models.Session() as s:
+    c1 = s.get(models.Clip, CLIP1)
+    check(c1.details.get("hook") == 95 and c1.keywords == ["jamoa", "odamlar"], "разбор виральности и ключевые слова")
+body = get(f"/jobs/{JOB1}").get_data(as_text=True)
+check("Kuchli boshlanish" in body and "--v:95" in body, "на странице: кольцо виральности и разбор")
+
+# ---- редактор: обрезка + удаление слов + смена стиля → перемонтаж ----
+r = get(f"/clips/{BCLIP}/edit")
+body = r.get_data(as_text=True)
+check(r.status_code == 200 and "ed-data" in body, "редактор открывается")
+data = _json.loads(re.search(r'<script id="ed-data" type="application/json">(.*?)</script>', body, re.S).group(1))
+inside = [w for w in data["words"] if data["start"] <= w["s"] < data["end"]]
+dels = {str(w["i"]): {"del": True} for w in inside[3:9]}
+dels[str(inside[0]["i"])] = {"text": "SALOM"}
+with models.Session() as s:
+    old_key = s.get(models.Clip, BCLIP).video_key
+    old_dur = source.probe(os.path.join(STORE, old_key))["duration"]
+r = client.post(f"/clips/{BCLIP}/edit", json={"start": data["start"], "end": data["end"] - 2, "title": "Yangi hook",
+                                             "style": "box", "words": dels,
+                                             "options": {"jumpcuts": True, "zoom": False, "hook": "full"}},
+                headers={"X-CSRF": csrf()})
+check(r.status_code == 200 and r.get_json().get("redirect"), "правки сохранены")
+r2 = client.post(f"/clips/{BCLIP}/edit", json={"start": 1, "end": 30}, headers={"X-CSRF": csrf()})
+check(r2.status_code == 409, "пока клип перемонтируется, новые правки не принимаются")
+check(get(f"/clips/{BCLIP}/state").get_json()["status"] == "queued", "клип в очереди на перемонтаж")
+check("rerendering" in get(f"/jobs/{BJ}").get_data(as_text=True) or "Qayta montaj" in get(f"/jobs/{BJ}").get_data(as_text=True),
+      "на странице видно, что клип перемонтируется")
+cid = worker.claim_rerender()
+worker.rerender_clip(cid)
+with models.Session() as s:
+    c = s.get(models.Clip, BCLIP)
+    new_dur = source.probe(os.path.join(STORE, c.video_key))["duration"]
+    check(c.render_status == "ready" and c.version == 2 and c.title == "Yangi hook", f"перемонтаж готов ({c.render_error})")
+    check(new_dur < old_dur - 2, f"вырезанные слова и обрезка уменьшили клип: {new_dur:.1f} < {old_dur:.1f}")
+    check(not os.path.exists(os.path.join(STORE, old_key)), "старая версия удалена")
+    shutil.copyfile(os.path.join(STORE, c.video_key), "/tmp/rs/e2e_edit.mp4")
+
+# ---- AI переписывает подпись ----
+ai.rewrite_meta = lambda text, title, caption, lang, tone: {"title": f"{tone} hook", "caption": "AI matn",
+                                                             "hashtags": ["ai", "reels"]}
+r = postf(f"/clips/{CLIP1}/ai", {"tone": "sales"})
+check(r.get_json()["title"] == "sales hook" and "#reels" in r.get_json()["caption"], "AI переписал подпись")
+
+# ---- ZIP ----
+r = get(f"/jobs/{JOB1}/zip")
+z = _zip.ZipFile(_io.BytesIO(r.data))
+names = z.namelist()
+check(r.status_code == 200 and "captions.txt" in names and sum(n.endswith(".mp4") for n in names) == 2,
+      f"ZIP со всеми клипами: {names}")
+
+# ---- контент-план и календарь ----
+with models.Session() as s:
+    before_posts = s.scalar(models.select(models.func.count(models.Post.id)))
+r = postf(f"/jobs/{JOB1}/schedule-all", {"date": "2099-03-01", "time": "19:00", "every": "2"})
+with models.Session() as s:
+    ps = s.scalars(models.select(models.Post).order_by(models.Post.id.desc()).limit(1)).all()
+    n_new = s.scalar(models.select(models.func.count(models.Post.id))) - before_posts
+    check(r.status_code == 302 and n_new == 1, f"контент-план: запланирован ещё не опубликованный клип ({n_new})")
+    check(ps[0].scheduled_at.hour == 14 and ps[0].scheduled_at.day == 1, "время по Ташкенту")
+    NEWPOST = ps[0].id
+r = get("/calendar?m=2099-03")
+check(r.status_code == 200 and "cal-p scheduled" in r.get_data(as_text=True), "календарь показывает публикацию")
+postf(f"/posts/{NEWPOST}/cancel")
+with models.Session() as s:
+    check(s.get(models.Post, NEWPOST) is None, "публикацию можно отменить")
+
+# ---- статистика Reels ----
+worker.instagram.media_insights = lambda mid, tok: {"views": 12500, "reach": 9000, "likes": 830, "comments": 41,
+                                                     "shares": 77, "saved": 120}
+worker.refresh_insights()
+body = get("/calendar").get_data(as_text=True)
+check("12.5K" in body and "830" in body, "статистика Reels в календаре")
+check("12.5K" in get("/dashboard").get_data(as_text=True), "просмотры на главной кабинета")
+
+# ---- Telegram: клиент подключает бота ----
+r = get("/telegram/connect")
+check(r.status_code == 302, "подключение Telegram без username бота → понятная ошибка/редирект")
+notify._username["v"] = "reelsmart_bot"
+r = get("/telegram/connect")
+check(r.headers["Location"].startswith("https://t.me/reelsmart_bot?start=link_"), "ссылка на бота с токеном")
+token = r.headers["Location"].split("start=", 1)[1]
+TG.clear()
+upd = {"message": {"text": f"/start {token}", "chat": {"id": 555001}}}
+r = client.post("/tg/webhook", json=upd, headers={"X-Telegram-Bot-Api-Secret-Token": notify.webhook_secret()})
+with models.Session() as s:
+    check(s.get(models.User, UID).tg_chat_id == "555001", "Telegram привязан к аккаунту")
+check(any(m == "sendMessage" and d["chat_id"] == "555001" for m, d, _ in TG), "бот ответил клиенту")
+TG.clear()
+postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.com/file/d/1TgNotifyTest1/view",
+                "clips_wanted": "1"}, headers={"Accept": "application/json"})
+run_worker()
+check(any(m == "sendMessage" and d["chat_id"] == "555001" and "/jobs/" in d["text"] for m, d, _ in TG),
+      "клиенту пришло «клипы готовы» в Telegram")
+
+# ---- рефералы ----
+with models.Session() as s:
+    code = s.get(models.User, UID).ref_code
+    bal_ref = s.get(models.User, UID).minutes_left
+check(bool(code) and code in get("/settings").get_data(as_text=True), "реферальная ссылка в настройках")
+cr = webapp.app.test_client()
+cr.get(f"/r/{code}")
+with cr.session_transaction() as s:
+    tok = s["csrf"]
+cr.post("/register", data={"email": "friend@test.uz", "password": "supersecret", "csrf": tok})
+cr.get("/dashboard")
+with cr.session_transaction() as s:
+    tok = s["csrf"]
+with models.Session() as s:
+    fr = s.scalars(models.select(models.User).where(models.User.email == "friend@test.uz")).one()
+    check(fr.referred_by == UID and fr.minutes_left == 15, f"друг получил бонус ({fr.minutes_left})")
+r = cr.post("/pay/start/start/card", data={"csrf": tok})
+FO = int(r.headers["Location"].rsplit("/", 1)[1])
+cr.post(f"/pay/card/{FO}/receipt", data={"csrf": tok, "receipt": (_io.BytesIO(png), "c.png")},
+        content_type="multipart/form-data")
+tg(f"approve:{FO}")
+with models.Session() as s:
+    check(s.get(models.User, UID).minutes_left == bal_ref + 30, "пригласивший получил +30 минут после оплаты друга")
+
+# ---- исходник удаляется по сроку, редактор закрывается ----
+with models.Session() as s:
+    j = s.get(models.Job, BJ)
+    j.finished_at = models.utcnow() - models.timedelta(hours=200)
+    key = j.source_store_key
+    s.commit()
+worker.cleanup_sources()
+with models.Session() as s:
+    check(s.get(models.Job, BJ).source_store_key == "" and not os.path.exists(os.path.join(STORE, key)),
+          "старый исходник удалён по сроку")
+check(get(f"/clips/{BCLIP}/edit").status_code == 200, "редактор открывается в режиме чтения")
+r = client.post(f"/clips/{BCLIP}/edit", json={"start": 1, "end": 20}, headers={"X-CSRF": csrf()})
+check(r.status_code == 400, "без исходника перемонтаж недоступен")
+
+# ---- миграция: недостающая колонка добавляется сама ----
+with models.engine.begin() as conn:
+    conn.execute(models.text("ALTER TABLE clips DROP COLUMN keywords"))
+models.migrate()
+with models.Session() as s:
+    check(isinstance(s.get(models.Clip, CLIP1).keywords, list), "миграция вернула колонку keywords")
 
 print("\nFAILED:", FAILS if FAILS else "нет")
 sys.exit(1 if FAILS else 0)

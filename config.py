@@ -79,4 +79,17 @@ ADMIN_TG_CHAT_IDS = [c.strip() for c in env("ADMIN_TG_CHAT_IDS", "").split(",") 
 IG_APP_ID = env("IG_APP_ID")
 IG_APP_SECRET = env("IG_APP_SECRET")
 IG_API_VERSION = env("IG_API_VERSION", "v25.0")
-IG_SCOPES = "instagram_business_basic,instagram_business_content_publish"
+IG_INSIGHTS = env("IG_INSIGHTS", "0") == "1"   # статистика Reels: добавь разрешение instagram_business_manage_insights
+IG_SCOPES = "instagram_business_basic,instagram_business_content_publish" + (
+    ",instagram_business_manage_insights" if IG_INSIGHTS else "")
+
+# --- Монтаж и хранение ---
+KEEP_SOURCE_HOURS = int(env("KEEP_SOURCE_HOURS", "72"))   # сколько хранить исходник для перемонтажа в редакторе
+MAX_BRAND_MB = int(env("MAX_BRAND_MB", "15"))              # логотип / музыка бренд-кита
+
+# --- Рефералы: другу +REF_BONUS_NEW минут сразу, пригласившему +REF_BONUS после первой оплаты друга ---
+REF_BONUS = int(env("REF_BONUS", "30"))
+REF_BONUS_NEW = int(env("REF_BONUS_NEW", "5"))
+
+# --- Telegram-бот для клиентов (тот же бот, что для админа): уведомления о готовых клипах ---
+TG_BOT_USERNAME = env("TG_BOT_USERNAME", "")  # без @; если пусто — узнаём через getMe

@@ -7,7 +7,7 @@
 <meta name="description" content="{{ t('hero_sub') }}">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Montserrat:wght@700;800&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Montserrat:wght@700;800;900&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 18 30'><rect width='18' height='30' rx='5' fill='%231F4FD8'/><rect x='4' y='20' width='10' height='4' rx='2' fill='%23FFE500'/></svg>">
 </head>
@@ -19,12 +19,14 @@
       {% if user %}
         <a href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
         <a class="hide-m" href="{{ url_for('dashboard') }}">{{ t('nav_dashboard') }}</a>
+        <a class="hide-m" href="{{ url_for('calendar') }}">{{ t('nav_calendar') }}</a>
         <a class="hide-m" href="{{ url_for('settings') }}">{{ t('nav_settings') }}</a>
         {% if is_admin %}<a class="hide-m" href="{{ url_for('admin') }}">{{ t('nav_admin') }}</a>{% endif %}
-        <a class="balance" href="{{ url_for('pricing') }}" title="{{ t('top_up') }}">{{ user.minutes_left|round(0)|int }} {{ t('minutes_left') }}</a>
+        <a class="balance" href="{{ url_for('pricing') }}" title="{{ t('top_up') }}">{{ user.minutes_left|round(0)|int }} <span class="hide-s">{{ t('minutes_left') }}</span><span class="show-s">{{ t('minutes') }}</span></a>
         <a class="hide-m" href="{{ url_for('logout') }}">{{ t('nav_logout') }}</a>
       {% else %}
         <a class="hide-m" href="{{ url_for('index') }}#how">{{ t('nav_how') }}</a>
+        <a class="hide-m" href="{{ url_for('index') }}#styles">{{ t('nav_styles') }}</a>
         <a class="hide-m" href="{{ url_for('pricing') }}">{{ t('nav_pricing') }}</a>
         <a href="{{ url_for('login') }}">{{ t('nav_login') }}</a>
         <a class="btn small" href="{{ url_for('register') }}">{{ t('nav_register') }}</a>

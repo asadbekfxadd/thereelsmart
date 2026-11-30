@@ -1,10 +1,13 @@
 """TheReelSmart — сайт. Запуск: gunicorn app:app  (локально: python app.py)."""
 
+import json
 import os
 import re
 import secrets
+import tempfile
 import uuid
-from datetime import datetime
+import zipfile
+from datetime import datetime, timedelta
 from functools import wraps
 from zoneinfo import ZoneInfo
 
@@ -18,8 +21,9 @@ import notify
 import payments
 import storage
 from i18n import t as _t
-from models import Clip, InstagramAccount, Job, Order, Post, Session, User, init_db, stats, utcnow
-from pipeline import instagram
+from models import Clip, InstagramAccount, Job, Order, Post, Session, User, init_db, new_ref_code, stats, utcnow
+from pipeline import ai, instagram
+from pipeline.render import ASPECTS, STYLE_ORDER, STYLES
 from pipeline.source import drive_file_id, youtube_id
 
 TZ = ZoneInfo("Asia/Tashkent")
@@ -37,6 +41,12 @@ init_db()
 storage.ensure_cors(config.BASE_URL)
 notify.setup_webhook()
 RECEIPT_EXT = {".jpg", ".jpeg", ".png", ".webp", ".heic", ".pdf"}
+LOGO_EXT = {".png", ".jpg", ".jpeg", ".webp"}
+MUSIC_EXT = {".mp3", ".m4a", ".wav", ".aac", ".ogg"}
+LAYOUTS = ("face", "blur", "crop")
+OPTION_FLAGS = ("jumpcuts", "fillers", "zoom", "progress", "audio", "music", "brand")
+PROMPT_PRESETS = ("viral", "tips", "story", "funny", "sales", "quotes")
+HEX_RE = re.compile(r"^#[0-9A-Fa-f]{6}$")
 
 
 # ===================== общее =====================
@@ -91,7 +101,43 @@ def inject():
     return {"t": t, "user": g.get("user"), "lang": g.get("lang", "uz"), "csrf": session.get("csrf", ""),
             "plans": config.PLANS, "free_minutes": config.FREE_MINUTES, "money": money, "local": local,
             "brand": config.BRAND, "support": config.SUPPORT_TELEGRAM, "is_admin": is_admin(),
-            "storage_url": storage.url, "youtube_enabled": YOUTUBE_ENABLED, "max_mb": config.MAX_UPLOAD_MB}
+            "storage_url": storage.url, "youtube_enabled": YOUTUBE_ENABLED, "max_mb": config.MAX_UPLOAD_MB,
+            "styles": STYLE_ORDER, "style_defs": STYLES, "aspects": list(ASPECTS), "layouts": LAYOUTS,
+            "option_flags": OPTION_FLAGS, "presets": PROMPT_PRESETS, "ref_bonus": config.REF_BONUS,
+            "ref_bonus_new": config.REF_BONUS_NEW, "fmt_time": fmt_time, "compact": compact}
+
+
+def fmt_time(sec):
+    sec = int(max(0, sec or 0))
+    h, rem = divmod(sec, 3600)
+    m, s_ = divmod(rem, 60)
+    return f"{h}:{m:02d}:{s_:02d}" if h else f"{m}:{s_:02d}"
+
+
+def parse_time(text):
+    """«1:23», «01:02:03», «95» → секунды. Пусто/ошибка → 0."""
+    text = (text or "").strip()
+    if not text:
+        return 0.0
+    try:
+        parts = [float(x) for x in text.split(":")]
+    except ValueError:
+        return 0.0
+    sec = 0.0
+    for x in parts:
+        sec = sec * 60 + x
+    return max(0.0, sec)
+
+
+def compact(n):
+    n = int(n or 0)
+    if n >= 1_000_000:
+        return f"{n / 1_000_000:.1f}M".replace(".0M", "M")
+    if n >= 100_000:
+        return f"{n // 1000}K"
+    if n >= 1000:
+        return f"{n / 1000:.1f}K".replace(".0K", "K")
+    return str(n)
 
 
 def is_admin():
@@ -168,13 +214,20 @@ def register():
         elif g.db.scalar(select(User).where(User.email == email)):
             error = t("err_exists")
         else:
-            user = User(email=email, password_hash=generate_password_hash(password), name=name, lang=g.lang)
+            user = User(email=email, password_hash=generate_password_hash(password), name=name, lang=g.lang,
+                        ref_code=new_ref_code(), brand={})
+            ref = g.db.scalar(select(User).where(User.ref_code == session.get("ref"))) if session.get("ref") else None
+            bonus = config.FREE_MINUTES
+            if ref:
+                user.referred_by = ref.id
+                user.minutes_left = float(config.FREE_MINUTES + config.REF_BONUS_NEW)
+                bonus += config.REF_BONUS_NEW
             g.db.add(user)
             g.db.commit()
             session.clear()
             session["uid"], session["lang"] = user.id, user.lang
             session.permanent = True
-            flash(t("welcome_bonus", n=config.FREE_MINUTES), "ok")
+            flash(t("welcome_bonus", n=bonus), "ok")
             return redirect(url_for("new_job"))
     return render_template("auth.html", mode="register", error=error)
 
@@ -197,6 +250,14 @@ def login():
     return render_template("auth.html", mode="login", error=error)
 
 
+@app.get("/r/<code>")
+def referral(code):
+    """Реферальная ссылка: запоминаем, кто пригласил, и ведём на регистрацию."""
+    if g.db.scalar(select(User.id).where(User.ref_code == code)):
+        session["ref"] = code
+    return redirect(url_for("register") if not g.user else url_for("dashboard"))
+
+
 @app.get("/logout")
 def logout():
     lang = session.get("lang")
@@ -209,13 +270,29 @@ def logout():
 @login_required
 def dashboard():
     jobs = g.db.scalars(select(Job).where(Job.user_id == g.user.id).order_by(Job.id.desc()).limit(100)).all()
-    return render_template("dashboard.html", jobs=jobs)
+    clips = g.db.scalar(select(func.count(Clip.id)).join(Job).where(Job.user_id == g.user.id))
+    posts = g.db.scalars(select(Post).where(Post.user_id == g.user.id, Post.status == "published")).all()
+    views = sum(int((p.insights or {}).get("views") or (p.insights or {}).get("reach") or 0) for p in posts)
+    upcoming = g.db.scalar(select(func.count(Post.id)).where(Post.user_id == g.user.id, Post.status == "scheduled"))
+    _ensure_ref()
+    return render_template("dashboard.html", jobs=jobs, n_clips=clips, n_published=len(posts), views=views,
+                           upcoming=upcoming)
+
+
+def _ensure_ref():
+    if g.user and not g.user.ref_code:
+        g.user.ref_code = new_ref_code()
+        g.db.commit()
 
 
 @app.get("/new")
 @login_required
 def new_job():
-    return render_template("new.html")
+    b = g.user.brand or {}
+    defaults = {"style": b.get("style") or "karaoke", "aspect": b.get("aspect") or "9:16",
+                "layout": b.get("layout") or "face", "has_logo": bool(b.get("logo_key") or b.get("handle")),
+                "has_music": bool(b.get("music_key"))}
+    return render_template("new.html", d=defaults)
 
 
 @app.post("/upload/sign")
@@ -258,11 +335,20 @@ def upload_direct():
 def create_job():
     f = request.form
     src = f.get("source_type", "upload")
+    pick = lambda name, allowed, default: f.get(name) if f.get(name) in allowed else default  # noqa: E731
+    options = {k: f.get(k) in ("1", "on", "true") for k in OPTION_FLAGS}
+    options["hook"] = pick("hook", ("full", "intro", "off"), "full")
+    ra, rb = parse_time(f.get("range_start")), parse_time(f.get("range_end"))
+    if rb and rb - ra >= 20:
+        options["range_start"], options["range_end"] = ra, rb
+    elif ra and not rb:
+        options["range_start"] = ra
     job = Job(user_id=g.user.id, source_type=src, prompt=(f.get("prompt") or "")[:2000],
-              clips_wanted=max(1, min(10, int(f.get("clips_wanted") or 5))),
-              clip_length=f.get("clip_length") if f.get("clip_length") in ("auto", "short", "medium", "long") else "auto",
-              sub_lang=f.get("sub_lang") if f.get("sub_lang") in ("orig", "uz", "ru") else "orig",
-              layout=f.get("layout") if f.get("layout") in ("blur", "crop") else "blur")
+              clips_wanted=max(1, min(15, int(f.get("clips_wanted") or 5))),
+              clip_length=pick("clip_length", ("auto", "short", "medium", "long"), "auto"),
+              sub_lang=pick("sub_lang", ("orig", "uz", "ru"), "orig"),
+              layout=pick("layout", LAYOUTS, "blur"), aspect=pick("aspect", tuple(ASPECTS), "9:16"),
+              caption_style=pick("caption_style", tuple(STYLES), "karaoke"), options=options)
     error = None
     if g.user.minutes_left < 1:
         error = t("err_no_minutes")
@@ -301,8 +387,10 @@ def job_page(job_id):
     job = own_job(job_id)
     posts = {p.clip_id: p for p in g.db.scalars(select(Post).where(Post.user_id == job.user_id)
                                                  .order_by(Post.id)).all()}
+    tomorrow = (datetime.now(TZ) + timedelta(days=1)).strftime("%Y-%m-%d")
     return render_template("job.html", job=job, posts=posts, ig=g.user.instagram,
-                           ig_ready=instagram.configured())
+                           ig_ready=instagram.configured(), tomorrow=tomorrow,
+                           editable=bool(job.source_store_key))
 
 
 @app.get("/jobs/<int:job_id>/status")
@@ -310,7 +398,8 @@ def job_page(job_id):
 def job_status(job_id):
     job = own_job(job_id)
     return jsonify({"status": job.status, "progress": job.progress, "label": t(f"st_{job.status}"),
-                    "clips": len(job.clips), "error": job.error})
+                    "clips": len(job.clips), "error": job.error,
+                    "rendering": [c.id for c in job.clips if c.render_status in ("queued", "rendering")]})
 
 
 @app.post("/jobs/<int:job_id>/delete")
@@ -319,11 +408,15 @@ def delete_job(job_id):
     job = own_job(job_id)
     if job.status not in ("done", "failed"):
         abort(400)
+    if any(c.render_status in ("queued", "rendering") for c in job.clips):
+        abort(400)
     for c in job.clips:
-        storage.delete(c.video_key)
-        storage.delete(c.thumb_key)
+        for key in (c.video_key, c.thumb_key, c.cover_key):
+            storage.delete(key)
         for p in c.posts:
             g.db.delete(p)
+    storage.delete(job.source_store_key)
+    storage.delete(f"jobs/{job.id}/transcript.json")
     g.db.delete(job)
     g.db.commit()
     return redirect(url_for("dashboard"))
@@ -370,11 +463,277 @@ def clip_publish(clip_id):
     return redirect(url_for("job_page", job_id=clip.job_id) + f"#clip-{clip.id}")
 
 
+@app.get("/jobs/<int:job_id>/zip")
+@login_required
+def job_zip(job_id):
+    """Все клипы задачи одним архивом + подписи в captions.txt."""
+    job = own_job(job_id)
+    if not job.clips:
+        abort(404)
+    tmp = tempfile.SpooledTemporaryFile(max_size=200 * 1024 * 1024)
+    texts = []
+    with tempfile.TemporaryDirectory(dir=_workdir()) as d, zipfile.ZipFile(tmp, "w", zipfile.ZIP_STORED) as z:
+        for n, c in enumerate(job.clips, 1):
+            name = f"{n:02d}_" + (re.sub(r"[^\w\-]+", "_", c.title or "clip")[:50] or "clip")
+            path = storage.get_file(c.video_key, os.path.join(d, f"{n}.mp4"))
+            z.write(path, name + ".mp4")
+            os.remove(path)
+            texts.append(f"=== {n:02d}. {c.title} ({c.duration} s, {t('score')}: {c.score}) ===\n{c.full_caption}\n")
+        z.writestr("captions.txt", "\n".join(texts))
+    tmp.seek(0)
+    return send_file(tmp, mimetype="application/zip", as_attachment=True,
+                     download_name=f"thereelsmart_{job.id}.zip")
+
+
+def _workdir():
+    os.makedirs(config.WORK_DIR, exist_ok=True)
+    return config.WORK_DIR
+
+
+@app.post("/jobs/<int:job_id>/schedule-all")
+@login_required
+def schedule_all(job_id):
+    """Контент-план: все ещё не запланированные клипы — по одному каждые N дней в выбранное время."""
+    job = own_job(job_id)
+    if not g.user.instagram:
+        flash(t("connect_ig_first"), "error")
+        return redirect(url_for("settings"))
+    try:
+        first = datetime.fromisoformat(f"{request.form.get('date')}T{request.form.get('time') or '19:00'}")
+    except ValueError:
+        flash(t("err_date"), "error")
+        return redirect(url_for("job_page", job_id=job.id))
+    every = max(1, min(14, int(request.form.get("every") or 1)))
+    busy = {p.clip_id for p in g.db.scalars(select(Post).where(Post.user_id == g.user.id,
+                                                                Post.status != "failed")).all()}
+    when = first.replace(tzinfo=TZ).astimezone(ZoneInfo("UTC")).replace(tzinfo=None)
+    n = 0
+    for c in job.clips:  # уже отсортированы по виральности
+        if c.id in busy:
+            continue
+        g.db.add(Post(user_id=g.user.id, clip_id=c.id, caption=c.full_caption[:2200], scheduled_at=max(when, utcnow())))
+        when += timedelta(days=every)
+        n += 1
+    g.db.commit()
+    flash(t("scheduled_n", n=n), "ok")
+    return redirect(url_for("calendar"))
+
+
+@app.post("/posts/<int:post_id>/cancel")
+@login_required
+def post_cancel(post_id):
+    post = g.db.get(Post, post_id)
+    if not post or post.user_id != g.user.id:
+        abort(404)
+    if post.status in ("scheduled", "failed"):
+        g.db.delete(post)
+        g.db.commit()
+    return redirect(request.referrer or url_for("calendar"))
+
+
+@app.get("/calendar")
+@login_required
+def calendar():
+    """Контент-календарь на 5 недель + статистика опубликованных Reels."""
+    now = datetime.now(TZ)
+    try:
+        month0 = datetime.strptime(request.args.get("m", ""), "%Y-%m").replace(tzinfo=TZ)
+    except ValueError:
+        month0 = now.replace(day=1)
+    month0 = month0.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
+    grid_start = month0 - timedelta(days=month0.weekday())
+    posts = g.db.scalars(select(Post).where(Post.user_id == g.user.id).order_by(Post.scheduled_at)).all()
+    by_day = {}
+    for p in posts:
+        when = (p.published_at or p.scheduled_at).replace(tzinfo=ZoneInfo("UTC")).astimezone(TZ)
+        by_day.setdefault(when.date(), []).append((when, p))
+    weeks = []
+    for w in range(6):
+        days = [(grid_start + timedelta(days=w * 7 + d)).date() for d in range(7)]
+        if w == 5 and days[0].month != month0.month:
+            break
+        weeks.append(days)
+    published = [p for p in posts if p.status == "published"]
+    totals = {k: sum(int((p.insights or {}).get(k) or 0) for p in published)
+              for k in ("views", "reach", "likes", "comments", "shares", "saved")}
+    prev_m = (month0 - timedelta(days=1)).strftime("%Y-%m")
+    next_m = (month0 + timedelta(days=32)).strftime("%Y-%m")
+    return render_template("calendar.html", weeks=weeks, by_day=by_day, month0=month0, today=now.date(),
+                           published=list(reversed(published))[:50], totals=totals, prev_m=prev_m, next_m=next_m,
+                           upcoming=[p for p in posts if p.status in ("scheduled", "processing")],
+                           ig=g.user.instagram, insights_on=config.IG_INSIGHTS)
+
+
+# ===================== редактор клипа =====================
+def _transcript(job):
+    try:
+        with tempfile.TemporaryDirectory(dir=_workdir()) as d:
+            path = storage.get_file(f"jobs/{job.id}/transcript.json", os.path.join(d, "t.json"))
+            with open(path, encoding="utf-8") as f:
+                return json.load(f)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+@app.get("/clips/<int:clip_id>/edit")
+@login_required
+def clip_edit(clip_id):
+    clip = own_clip(clip_id)
+    tr = _transcript(clip.job)
+    if not tr:
+        flash(t("edit_unavailable"), "error")
+        return redirect(url_for("job_page", job_id=clip.job_id))
+    edits = clip.edits or {}
+    lo, hi = max(0.0, clip.start - 20), clip.end + 20
+    overrides = edits.get("words") or {}
+    words = []
+    for i, w in enumerate(tr["words"]):
+        if w["end"] > lo and w["start"] < hi:
+            o = overrides.get(str(i)) or {}
+            words.append({"i": i, "w": o.get("text") or w["word"], "s": round(w["start"], 2), "e": round(w["end"], 2),
+                          "d": bool(o.get("del")), "orig": w["word"]})
+    opts = {**{k: False for k in OPTION_FLAGS}, "hook": "full", **(clip.job.options or {}), **(edits.get("options") or {})}
+    data = {"start": edits.get("start", clip.start), "end": edits.get("end", clip.end), "words": words,
+            "min": round(lo, 2), "max": round(min(hi, tr.get("duration") or hi), 2),
+            "title": edits.get("title", clip.title), "style": edits.get("style") or clip.job.caption_style,
+            "options": opts, "keywords": clip.keywords or []}
+    return render_template("edit.html", clip=clip, job=clip.job, data=data, editable=bool(clip.job.source_store_key))
+
+
+@app.post("/clips/<int:clip_id>/edit")
+@login_required
+def clip_edit_save(clip_id):
+    clip = own_clip(clip_id)
+    if not clip.job.source_store_key:
+        return jsonify({"error": t("edit_unavailable")}), 400
+    if clip.render_status in ("queued", "rendering"):
+        return jsonify({"error": t("edit_busy")}), 409
+    d = request.get_json(silent=True) or {}
+    try:
+        start, end = float(d.get("start")), float(d.get("end"))
+    except (TypeError, ValueError):
+        return jsonify({"error": "bad time"}), 400
+    if not (0 <= start < end) or end - start < 3 or end - start > 180:
+        return jsonify({"error": t("err_clip_len")}), 400
+    words = {}
+    for k, v in (d.get("words") or {}).items():
+        if not str(k).isdigit() or not isinstance(v, dict):
+            continue
+        item = {}
+        if v.get("del"):
+            item["del"] = True
+        if isinstance(v.get("text"), str) and v["text"].strip():
+            item["text"] = v["text"].strip()[:60]
+        if item:
+            words[str(int(k))] = item
+    opts_in = d.get("options") or {}
+    options = {k: bool(opts_in.get(k)) for k in OPTION_FLAGS}
+    options["hook"] = opts_in.get("hook") if opts_in.get("hook") in ("full", "intro", "off") else "full"
+    style = d.get("style") if d.get("style") in STYLES else clip.job.caption_style
+    clip.edits = {"start": round(start, 2), "end": round(end, 2), "title": str(d.get("title") or "")[:120],
+                  "style": style, "words": words, "options": options}
+    clip.render_status, clip.render_error = "queued", ""
+    g.db.commit()
+    return jsonify({"ok": True, "redirect": url_for("job_page", job_id=clip.job_id) + f"#clip-{clip.id}"})
+
+
+@app.get("/clips/<int:clip_id>/state")
+@login_required
+def clip_state(clip_id):
+    clip = own_clip(clip_id)
+    return jsonify({"status": clip.render_status, "error": clip.render_error, "version": clip.version})
+
+
+@app.post("/clips/<int:clip_id>/ai")
+@login_required
+def clip_ai(clip_id):
+    """AI переписывает заголовок, подпись и хэштеги в выбранном тоне. Подпись сохраняется сразу."""
+    clip = own_clip(clip_id)
+    tone = request.form.get("tone") if request.form.get("tone") in ai.TONES else "viral"
+    tr = _transcript(clip.job)
+    text = " ".join(w["word"] for w in (tr or {}).get("words", []) if w["end"] > clip.start and w["start"] < clip.end)
+    lang = clip.job.sub_lang if clip.job.sub_lang in ("uz", "ru") else (clip.job.language or "")
+    try:
+        meta = ai.rewrite_meta(text or clip.caption, clip.title, clip.caption, lang, tone)
+    except ai.AIError as e:
+        return jsonify({"error": str(e)}), 502
+    clip.caption, clip.hashtags = meta["caption"], meta["hashtags"]
+    g.db.commit()
+    return jsonify({"title": meta["title"], "caption": clip.full_caption})
+
+
 # ===================== настройки и Instagram =====================
 @app.get("/settings")
 @login_required
 def settings():
-    return render_template("settings.html", ig=g.user.instagram, ig_ready=instagram.configured())
+    _ensure_ref()
+    return render_template("settings.html", ig=g.user.instagram, ig_ready=instagram.configured(),
+                           bk=g.user.brand or {}, tg_ready=notify.bot_enabled(),
+                           ref_link=f"{config.BASE_URL}{url_for('referral', code=g.user.ref_code)}",
+                           ref_count=g.db.scalar(select(func.count(User.id)).where(User.referred_by == g.user.id)))
+
+
+@app.post("/settings/brand")
+@login_required
+def settings_brand():
+    f = request.form
+    brand = dict(g.user.brand or {})
+    handle = re.sub(r"[^\w.@ \-]", "", (f.get("handle") or "").strip())[:40]
+    brand["handle"] = ("@" + handle.lstrip("@")) if handle else ""
+    color = (f.get("color") or "").strip()
+    brand["color"] = color if HEX_RE.match(color) else ""
+    brand["style"] = f.get("style") if f.get("style") in STYLES else "karaoke"
+    brand["aspect"] = f.get("aspect") if f.get("aspect") in ASPECTS else "9:16"
+    brand["layout"] = f.get("layout") if f.get("layout") in LAYOUTS else "face"
+    brand["vocabulary"] = re.sub(r"\s+", " ", f.get("vocabulary") or "").strip()[:600]
+    for field, exts, name in (("logo", LOGO_EXT, "logo"), ("music", MUSIC_EXT, "music")):
+        up = request.files.get(field)
+        if not up or not up.filename:
+            continue
+        ext = os.path.splitext(up.filename)[1].lower()
+        if ext not in exts:
+            flash(t("brand_bad_file"), "error")
+            continue
+        path = os.path.join(_workdir(), f"brand_{uuid.uuid4().hex}{ext}")
+        up.save(path)
+        if os.path.getsize(path) > config.MAX_BRAND_MB * 1024 * 1024:
+            os.remove(path)
+            flash(t("brand_bad_file"), "error")
+            continue
+        old = brand.get(f"{name}_key")
+        key = f"brand/{g.user.id}/{name}_{uuid.uuid4().hex[:8]}{ext}"
+        storage.put_file(path, key)
+        os.remove(path)
+        if old:
+            storage.delete(old)
+        brand[f"{name}_key"] = key
+    for name in ("logo", "music"):
+        if f.get(f"remove_{name}") and brand.get(f"{name}_key"):
+            storage.delete(brand.pop(f"{name}_key"))
+    g.user.brand = brand
+    g.db.commit()
+    flash(t("saved"), "ok")
+    return redirect(url_for("settings") + "#brand")
+
+
+@app.get("/telegram/connect")
+@login_required
+def tg_connect():
+    name = notify.bot_username()
+    if not name:
+        flash(t("tg_not_configured"), "error")
+        return redirect(url_for("settings"))
+    g.user.tg_link_token = secrets.token_urlsafe(12).replace("-", "x").replace("_", "y")
+    g.db.commit()
+    return redirect(f"https://t.me/{name}?start=link_{g.user.tg_link_token}")
+
+
+@app.post("/telegram/disconnect")
+@login_required
+def tg_disconnect():
+    g.user.tg_chat_id, g.user.tg_link_token = "", ""
+    g.db.commit()
+    return redirect(url_for("settings"))
 
 
 @app.get("/instagram/connect")
@@ -495,10 +854,26 @@ def pay_card_receipt(order_id):
 @app.post("/tg/webhook")
 def tg_webhook():
     """Нажатие «Подтвердить» / «Отклонить» под чеком в Telegram."""
-    if not notify.enabled() or not secrets.compare_digest(
+    if not notify.bot_enabled() or not secrets.compare_digest(
             request.headers.get("X-Telegram-Bot-Api-Secret-Token", ""), notify.webhook_secret()):
         abort(403)
-    cq = (request.get_json(silent=True) or {}).get("callback_query")
+    upd = request.get_json(silent=True) or {}
+    msg_in = upd.get("message") or {}
+    text_in = (msg_in.get("text") or "").strip()
+    if text_in.startswith("/start"):
+        chat_id = str((msg_in.get("chat") or {}).get("id") or "")
+        token = text_in.split(" ", 1)[1].strip() if " " in text_in else ""
+        u = None
+        if token.startswith("link_") and len(token) > 8:
+            u = g.db.scalar(select(User).where(User.tg_link_token == token[5:]))
+        if u and chat_id:
+            u.tg_chat_id, u.tg_link_token = chat_id, ""
+            g.db.commit()
+            notify.send_user(chat_id, _t("tg_linked", u.lang, email=u.email))
+        elif chat_id:
+            notify.send_user(chat_id, _t("tg_hello", "ru") + "\n\n" + _t("tg_hello", "uz") + f"\n{config.BASE_URL}")
+        return "ok"
+    cq = upd.get("callback_query")
     if not cq:
         return "ok"
     if str(cq.get("from", {}).get("id")) not in config.ADMIN_TG_CHAT_IDS:

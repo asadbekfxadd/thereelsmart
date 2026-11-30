@@ -67,10 +67,12 @@ def refresh_token(token: str):
     return data["access_token"], utcnow() + timedelta(seconds=int(data.get("expires_in", 5_184_000)))
 
 
-def create_reel_container(ig_user_id, token, video_url, caption):
-    data = _check(requests.post(f"{GRAPH}/{ig_user_id}/media", data={
-        "media_type": "REELS", "video_url": video_url, "caption": caption[:2200], "share_to_feed": "true",
-        "access_token": token}, timeout=60))
+def create_reel_container(ig_user_id, token, video_url, caption, cover_url=None):
+    body = {"media_type": "REELS", "video_url": video_url, "caption": caption[:2200], "share_to_feed": "true",
+            "access_token": token}
+    if cover_url:
+        body["cover_url"] = cover_url
+    data = _check(requests.post(f"{GRAPH}/{ig_user_id}/media", data=body, timeout=60))
     return data["id"]
 
 
@@ -92,3 +94,24 @@ def publish_container(ig_user_id, container_id, token):
     except IGError:
         permalink = ""
     return media_id, permalink
+
+
+INSIGHT_METRICS = ("views", "reach", "likes", "comments", "shares", "saved")
+
+
+def media_insights(media_id, token):
+    """Статистика опубликованного Reels. Нужно разрешение instagram_business_manage_insights."""
+    for metrics in (INSIGHT_METRICS, INSIGHT_METRICS[1:]):  # views может быть недоступна — пробуем без неё
+        try:
+            data = _check(requests.get(f"{GRAPH}/{media_id}/insights", params={
+                "metric": ",".join(metrics), "access_token": token}, timeout=30))
+        except IGError as e:
+            last = e
+            continue
+        out = {}
+        for item in data.get("data", []):
+            vals = item.get("values") or [{}]
+            v = item.get("total_value", {}).get("value", vals[0].get("value", 0))
+            out[item.get("name")] = int(v or 0)
+        return out
+    raise last

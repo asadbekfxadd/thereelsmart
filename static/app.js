@@ -89,6 +89,11 @@
       try {
         const d = await (await fetch(prog.dataset.url, { credentials: "same-origin" })).json();
         $(".bar i", prog).style.width = d.progress + "%";
+        const order = $$(".pipeline li", prog).map(li => li.dataset.st);
+        $$(".pipeline li", prog).forEach((li, i) => {
+          li.classList.toggle("on", li.dataset.st === d.status);
+          li.classList.toggle("past", order.indexOf(d.status) > i);
+        });
         $("#progress-label").innerHTML = `<b>${d.label}</b> ${d.status === "queued" ? "" : d.progress + "%"}`;
         if (d.status === "done" || d.status === "failed") return location.reload();
       } catch (_) {}
@@ -132,5 +137,134 @@
       if (d.status !== pay.dataset.status) location.reload(); else setTimeout(check, 5000);
     };
     setTimeout(check, 2000);
+  }
+
+  // --- Превью стилей субтитров: слова подсвечиваются по очереди ---
+  const tiles = $$(".sp-text[data-words]");
+  if (tiles.length) {
+    const reduceM = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    tiles.forEach(el => {
+      const words = el.dataset.words.split(" ");
+      el.innerHTML = words.map((w, i) => `<span class="w${i === words.length - 1 ? " kw" : ""}">${w}</span>`).join(" ");
+    });
+    let k = 0;
+    const step = () => {
+      tiles.forEach(el => { const ws = el.children; [...ws].forEach((w, i) => w.classList.toggle("on", i === k % ws.length)); });
+      k++;
+    };
+    step();
+    if (!reduceM) setInterval(step, 520);
+  }
+
+  // --- Готовые запросы ---
+  $$("[data-preset]").forEach(b => b.addEventListener("click", () => {
+    const ta = $("#prompt");
+    ta.value = b.dataset.preset;
+    $$("[data-preset]").forEach(x => x.classList.toggle("on", x === b));
+    ta.focus();
+  }));
+
+  // --- AI переписывает подпись ---
+  $$("[data-ai]").forEach(b => b.addEventListener("click", async () => {
+    const box = b.closest(".pop");
+    $$("[data-ai]", box).forEach(x => x.disabled = true);
+    const fd = new FormData(); fd.append("tone", b.dataset.tone);
+    try {
+      const d = await (await post(b.dataset.ai, fd, false)).json();
+      if (d.caption) { $("#" + b.dataset.target).value = d.caption; }
+      const tl = $(".ai-title", box);
+      tl.hidden = false; tl.textContent = d.error ? d.error : "→ " + d.title;
+    } finally { $$("[data-ai]", box).forEach(x => x.disabled = false); }
+  }));
+
+  // --- Клипы, которые перемонтируются: ждём и обновляем страницу ---
+  const busy = $$("[data-state]");
+  if (busy.length) {
+    const poll = async () => {
+      for (const el of busy) {
+        try {
+          const d = await (await fetch(el.dataset.state, { credentials: "same-origin" })).json();
+          if (d.status === "ready" || d.status === "failed") return location.reload();
+        } catch (_) {}
+      }
+      setTimeout(poll, 4000);
+    };
+    setTimeout(poll, 3000);
+  }
+
+  // --- Редактор клипа: обрезка, текстовый монтаж (удаление слов), стиль ---
+  const ed = $("#editor");
+  if (ed) {
+    const D = JSON.parse($("#ed-data").textContent);
+    const edits = {};
+    D.words.forEach(w => { if (w.d || w.w !== w.orig) edits[w.i] = { text: w.w !== w.orig ? w.w : undefined, del: w.d || undefined }; });
+    const A = $("#trim-a"), B = $("#trim-b");
+    [A, B].forEach(r => { r.min = D.min; r.max = D.max; });
+    A.value = D.start; B.value = D.end;
+    $("#ed-title").value = D.title || "";
+    const kw = new Set((D.keywords || []).map(x => x.toLowerCase()));
+    const box = $("#words");
+    box.innerHTML = D.words.map(w => `<button type="button" data-i="${w.i}">${w.w.replace(/</g, "&lt;")}</button>`).join(" ");
+    const btns = $$("button", box);
+    let sel = null;
+    const fmt = s => { s = Math.max(0, +s); const m = Math.floor(s / 60); return m + ":" + (s - m * 60).toFixed(1).padStart(4, "0"); };
+    const paint = () => {
+      let a = +A.value, b = +B.value;
+      if (b - a < 3) { if (document.activeElement === A) A.value = a = b - 3; else B.value = b = a + 3; }
+      const span = D.max - D.min || 1;
+      const s = $("#trim-sel"); s.style.left = ((a - D.min) / span * 100) + "%"; s.style.width = ((b - a) / span * 100) + "%";
+      $("#ta").textContent = fmt(a); $("#tb").textContent = fmt(b);
+      let cut = 0;
+      btns.forEach((el, k) => {
+        const w = D.words[k], e = edits[w.i] || {};
+        const inside = w.e > a && w.s < b;
+        el.classList.toggle("out", !inside);
+        el.classList.toggle("del", !!e.del);
+        el.classList.toggle("edited", !!e.text);
+        el.classList.toggle("kw", kw.has(w.orig.toLowerCase().replace(/[^\p{L}\p{N}']/gu, "")));
+        el.textContent = e.text || w.orig;
+        if (e.del && inside) cut += w.e - w.s;
+      });
+      $("#ed-dur").textContent = "≈ " + Math.max(0, b - a - cut).toFixed(1) + " " + window.I18N.sec;
+    };
+    [A, B].forEach(r => r.addEventListener("input", paint));
+    $$("[data-nudge]").forEach(b => b.addEventListener("click", () => {
+      const [which, d] = b.dataset.nudge.split(":"); const r = which === "a" ? A : B;
+      r.value = Math.min(D.max, Math.max(D.min, +r.value + +d)); paint();
+    }));
+    const tool = $("#word-tool"), txt = $("#wt-text"), del = $("#wt-del");
+    const select = el => {
+      btns.forEach(x => x.classList.toggle("sel", x === el)); sel = el;
+      const w = D.words[btns.indexOf(el)], e = edits[w.i] || {};
+      tool.hidden = false; txt.value = e.text || w.orig;
+      del.textContent = e.del ? window.I18N.restore : window.I18N.cut;
+    };
+    box.addEventListener("click", e => { const el = e.target.closest("button"); if (el) select(el); });
+    box.addEventListener("keydown", e => {
+      if ((e.key === "Delete" || e.key === "Backspace") && sel) { e.preventDefault(); del.click(); }
+    });
+    txt.addEventListener("input", () => {
+      if (!sel) return; const w = D.words[btns.indexOf(sel)];
+      const e = edits[w.i] = edits[w.i] || {}; e.text = txt.value.trim() && txt.value.trim() !== w.orig ? txt.value.trim() : undefined; paint();
+    });
+    del.addEventListener("click", () => {
+      if (!sel) return; const w = D.words[btns.indexOf(sel)];
+      const e = edits[w.i] = edits[w.i] || {}; e.del = !e.del || undefined; select(sel); paint();
+    });
+    $("#wt-reset").addEventListener("click", () => { if (!sel) return; delete edits[D.words[btns.indexOf(sel)].i]; select(sel); paint(); });
+    paint();
+    $("#ed-save").addEventListener("click", async () => {
+      const btn = $("#ed-save"); btn.disabled = true; const old = btn.textContent; btn.textContent = window.I18N.busy;
+      const options = { hook: ($("input[name=ed-hook]:checked") || {}).value || "full" };
+      $$("#ed-opts input[type=checkbox]").forEach(c => options[c.name] = c.checked);
+      const words = {};
+      Object.entries(edits).forEach(([k, v]) => { if (v && (v.del || v.text)) words[k] = v; });
+      const res = await post(ed.dataset.save, {
+        start: +A.value, end: +B.value, title: $("#ed-title").value, words, options,
+        style: ($("input[name=ed-style]:checked") || {}).value,
+      });
+      const d = await res.json().catch(() => ({}));
+      if (d.redirect) location.href = d.redirect; else { alert(d.error || res.statusText); btn.disabled = false; btn.textContent = old; }
+    });
   }
 })();

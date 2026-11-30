@@ -56,9 +56,10 @@ def transcript_lines(segments, max_chars=300_000):
 
 
 SELECT_SYSTEM = (
-    "You are a senior short-form video editor who cuts long videos into viral Instagram Reels. "
-    "You pick self-contained moments with a strong hook in the first 3 seconds, a clear payoff, and no dangling "
-    "context. Never cut mid-sentence. You only use timestamps that exist in the transcript."
+    "You are a senior short-form video editor who cuts long videos into viral Instagram Reels for creators in "
+    "Uzbekistan. You pick self-contained moments with a strong hook in the first 3 seconds (a bold claim, a "
+    "question, a number, a conflict or a surprising fact), a clear payoff, and no dangling context. Never cut "
+    "mid-sentence. You only use timestamps that exist in the transcript."
 )
 
 
@@ -77,18 +78,54 @@ The creator's request (follow it; it may be in Uzbek or Russian):
 </request>
 
 Pick up to {n} clips. Each clip must be {lo}-{hi} seconds long, start at the start of a segment and end at the end of a segment,
-be understandable on its own, and not overlap other clips. Rank by how likely it is to go viral (score 0-100).
+be understandable on its own, and not overlap other clips. Prefer clips whose first sentence works as a hook.
+
+Score each clip 0-100 on four axes and give an overall "score" (how likely it is to go viral):
+- "hook": how strongly the first 3 seconds stop the scroll
+- "flow": does it have a clear beginning, middle and payoff without missing context
+- "value": how useful, emotional or entertaining it is for the viewer
+- "trend": how well the topic fits what performs on Reels now
 
 For each clip write, in {lang}:
 - "title": a punchy on-screen hook, max 7 words, no emoji, no hashtags
-- "caption": an Instagram caption of 1-3 short sentences that makes people watch and follow
-- "hashtags": 5-8 relevant hashtags without the # sign
+- "caption": an Instagram caption of 1-3 short sentences that makes people watch and follow, ending with a call to action
+- "hashtags": 5-8 relevant hashtags without the # sign (mix broad and niche, Uzbek/Russian audience)
+- "reason": one sentence on why this moment will work (for the creator)
+- "keywords": 2-6 single words copied exactly as spoken in the clip that deserve highlighting in captions (numbers, names, strong words)
 
 Reply with JSON only:
-{{"clips": [{{"start": 12.3, "end": 48.9, "score": 87, "title": "...", "caption": "...", "hashtags": ["..."]}}]}}"""
-    data = _json(claude(prompt, system=SELECT_SYSTEM, max_tokens=4000))
+{{"clips": [{{"start": 12.3, "end": 48.9, "score": 87, "hook": 90, "flow": 80, "value": 85, "trend": 70, "title": "...", "caption": "...", "hashtags": ["..."], "reason": "...", "keywords": ["..."]}}]}}"""
+    data = _json(claude(prompt, system=SELECT_SYSTEM, max_tokens=6000))
     clips = data.get("clips", data) if isinstance(data, dict) else data
     return [c for c in clips if isinstance(c, dict)]
+
+
+TONES = {
+    "viral": "energetic and curiosity-driven, like a top Reels creator",
+    "expert": "calm, expert and trustworthy",
+    "funny": "light and funny, with a playful twist",
+    "sales": "persuasive, leading to a purchase or a DM, with a clear offer-style call to action",
+}
+
+
+def rewrite_meta(text, title, caption, out_lang, tone="viral"):
+    """Новый заголовок/подпись/хэштеги для клипа по его тексту (кнопка «AI: переписать»)."""
+    lang = LANG_NAMES.get(out_lang, "the same language as the clip text")
+    prompt = f"""This is what is said in a short vertical video:
+<clip>
+{text[:6000]}
+</clip>
+Current on-screen title: {title or "-"}
+Current caption: {caption or "-"}
+
+Write a better version in {lang}. Tone: {TONES.get(tone, TONES["viral"])}.
+Reply with JSON only: {{"title": "max 7 words, no emoji", "caption": "1-3 short sentences ending with a call to action",
+"hashtags": ["5-8 hashtags without #"]}}"""
+    data = _json(claude(prompt, max_tokens=1200, timeout=60))
+    if not isinstance(data, dict):
+        raise AIError("AI вернул не то")
+    return {"title": str(data.get("title") or title or "")[:120], "caption": str(data.get("caption") or "")[:1500],
+            "hashtags": [str(h).lstrip("#").replace(" ", "")[:40] for h in (data.get("hashtags") or [])][:10]}
 
 
 def translate_lines(lines, target_lang):

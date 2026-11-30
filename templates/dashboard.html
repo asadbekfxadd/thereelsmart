@@ -4,33 +4,39 @@
 {% block content %}
 <section class="page"><div class="wrap">
   <div class="page-head">
-    <h1>{{ t('dash_title') }}</h1>
-    <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
+    <h1>{{ t('dash_title') }}{% if user.name %}, {{ user.name }}{% endif %}</h1>
+    <a class="btn" href="{{ url_for('new_job') }}">+ {{ t('nav_new') }}</a>
   </div>
-  <div class="account">
-    <div><div class="big">{{ user.minutes_left|round(0)|int }}</div><span class="muted">{{ t('minutes_left') }}</span></div>
-    <div><b>{{ t('plan_label') }}:</b> {{ t('plan_' ~ (user.plan if user.plan_active else 'free')) }}{% if user.plan_active %}, {{ t('plan_until', d=local(user.plan_until, '%d.%m.%Y')) }}{% endif %}</div>
-    <a class="btn ghost small" href="{{ url_for('pricing') }}">{{ t('top_up') }}</a>
+  <div class="tiles">
+    <a class="tile accent" href="{{ url_for('pricing') }}"><b>{{ user.minutes_left|round(0)|int }}</b><span>{{ t('minutes_left') }}</span><small>{{ t('plan_' ~ (user.plan if user.plan_active else 'free')) }}{% if user.plan_active %} · {{ t('plan_until', d=local(user.plan_until, '%d.%m.%Y')) }}{% endif %}</small></a>
+    <div class="tile"><b>{{ n_clips }}</b><span>{{ t('tile_clips') }}</span></div>
+    <a class="tile" href="{{ url_for('calendar') }}"><b>{{ n_published }}</b><span>{{ t('tile_published') }}</span><small>{{ t('tile_upcoming', n=upcoming) }}</small></a>
+    <a class="tile" href="{{ url_for('calendar') }}"><b>{{ compact(views) }}</b><span>{{ t('tile_views') }}</span></a>
   </div>
   {% if jobs %}
-  <table class="jobs">
-    <thead><tr><th>{{ t('source') }}</th><th class="hide-m">{{ t('your_request') }}</th><th>{{ t('job_title') }}</th><th></th></tr></thead>
-    <tbody>
-    {% for j in jobs %}
-      <tr>
-        <td><a href="{{ url_for('job_page', job_id=j.id) }}">{{ j.source_name or ('#' ~ j.id) }}</a><div class="muted small">{{ local(j.created_at) }}{% if j.duration_sec %}, {{ (j.duration_sec / 60)|round(0)|int }} {{ t('minutes') }}{% endif %}</div></td>
-        <td class="hide-m muted small">{{ (j.prompt or '—')|truncate(70) }}</td>
-        <td>{{ t('clips_n', n=j.clips|length) if j.status == 'done' else '' }}</td>
-        <td>{{ status(j) }}</td>
-      </tr>
+  <div class="jobgrid">
+    {% for j in jobs %}{% set top = j.clips[0] if j.clips else None %}
+    <a class="jobcard" href="{{ url_for('job_page', job_id=j.id) }}">
+      <div class="jc-thumb">{% if top %}<img src="{{ storage_url(top.thumb_key) }}" alt="" loading="lazy">{% else %}<span class="jc-empty" aria-hidden="true"></span>{% endif %}
+        {% if j.clips %}<span class="jc-count">{{ t('clips_n', n=j.clips|length) }}</span>{% endif %}</div>
+      <div class="jc-body">
+        <b>{{ j.source_name or ('#' ~ j.id) }}</b>
+        <span class="muted small">{{ local(j.created_at) }}{% if j.duration_sec %} · {{ fmt_time(j.duration_sec) }}{% endif %}</span>
+        {% if j.prompt %}<span class="muted small clamp">{{ j.prompt }}</span>{% endif %}
+        {{ status(j) }}
+      </div>
+    </a>
     {% endfor %}
-    </tbody>
-  </table>
+  </div>
   {% else %}
   <div class="panel empty">
     <p>{{ t('dash_empty', n=free_minutes) }}</p>
     <a class="btn" href="{{ url_for('new_job') }}">{{ t('nav_new') }}</a>
   </div>
   {% endif %}
+  <div class="panel refer">
+    <div><b>{{ t('ref_title', n=ref_bonus) }}</b><p class="muted small" style="margin:4px 0 0">{{ t('ref_d', n=ref_bonus, m=ref_bonus_new) }}</p></div>
+    <a class="btn ghost small" href="{{ url_for('settings') }}#refer">{{ t('ref_get') }}</a>
+  </div>
 </div></section>
 {% endblock %}

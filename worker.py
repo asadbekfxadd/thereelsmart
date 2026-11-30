@@ -1,4 +1,5 @@
-"""Воркер TheReelSmart: обрабатывает видео из очереди и публикует запланированные посты в Instagram.
+"""Воркер TheReelSmart: обрабатывает видео из очереди, перемонтирует клипы после правок в редакторе,
+публикует запланированные посты в Instagram, собирает их статистику и шлёт уведомления в Telegram.
 
 Запуск: python worker.py  (отдельный сервис на Railway с тем же репозиторием и переменными)
 """
@@ -8,6 +9,7 @@ import logging
 import math
 import os
 import shutil
+import subprocess
 import tempfile
 import time
 import traceback
@@ -15,8 +17,9 @@ from datetime import timedelta
 
 from sqlalchemy import select, update
 
+import notify
 import storage
-from config import MAX_SOURCE_MINUTES, WORK_DIR
+from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
 from pipeline import ai, instagram, render, source, transcribe
@@ -25,6 +28,8 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 log = logging.getLogger("worker")
 
 PROCESSING = ("downloading", "transcribing", "selecting", "rendering")
+DEFAULT_OPTIONS = {"jumpcuts": False, "fillers": False, "zoom": False, "progress": False, "audio": False,
+                   "music": False, "brand": False, "hook": "full"}
 
 
 class UserError(Exception):
@@ -74,13 +79,112 @@ def claim_job():
         return job.id
 
 
+# ===================== общий монтаж одного клипа =====================
+class Ctx:
+    """Всё, что нужно для монтажа клипов одной задачи."""
+
+    def __init__(self, src, info, tr, job, user, work):
+        self.src, self.info, self.tr, self.work = src, info, tr, work
+        self.layout, self.aspect = job.layout or "blur", job.aspect or "9:16"
+        self.style, self.sub_lang = job.caption_style or "karaoke", job.sub_lang
+        self.opts = {**DEFAULT_OPTIONS, **(job.options or {})}
+        brand = user.brand or {}
+        self.brand_color = brand.get("color") or None
+        self.handle = brand.get("handle") or ""
+        self.logo = self._asset(brand.get("logo_key"), "logo")
+        self.music = self._asset(brand.get("music_key"), "music")
+        self._faces = {}
+
+    def _asset(self, key, name):
+        if not key:
+            return None
+        path = os.path.join(self.work, name + os.path.splitext(key)[1])
+        try:
+            storage.get_file(key, path)
+            return path
+        except Exception as e:  # noqa: BLE001 — без логотипа/музыки клип всё равно соберём
+            log.warning("brand asset %s: %s", key, e)
+            return None
+
+
+def render_one(ctx: Ctx, c: dict, name: str):
+    """c: {start, end, title, keywords, edits}. → (video_path, thumb_path, cover_path, start, end)."""
+    edits = c.get("edits") or {}
+    start = float(edits.get("start", c["start"]))
+    end = float(edits.get("end", c["end"]))
+    duration = ctx.info["duration"]
+    start, end = max(0.0, start), min(duration, end)
+    if end - start < 3:
+        raise UserError("Клип слишком короткий")
+    o = {**ctx.opts, **(edits.get("options") or {})}
+    style = edits.get("style") or ctx.style
+    title = edits["title"] if "title" in edits else c.get("title", "")
+
+    words = [dict(w) for w in ctx.tr["words"]]
+    deleted = set()
+    for k, v in (edits.get("words") or {}).items():
+        try:
+            i = int(k)
+        except ValueError:
+            continue
+        if 0 <= i < len(words):
+            if v.get("del"):
+                deleted.add(i)
+            if v.get("text"):
+                words[i]["word"] = str(v["text"])[:60]
+
+    pieces, kept = render.plan_pieces(words, start, end, jumpcuts=o["jumpcuts"], fillers=o["fillers"],
+                                      deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"])
+    layout = ctx.layout
+    if layout == "face":
+        faces = render.detect_faces(ctx.src, start, end, ctx.info["width"], ctx.info["height"])
+        pieces, found = render.assign_framing(pieces, faces)
+        if not found:
+            layout = "blur"  # лиц нет (экран, слайды) — показываем кадр целиком
+    total = render.total_duration(pieces)
+
+    translated = None
+    if ctx.sub_lang in ("uz", "ru") and ctx.sub_lang != ctx.tr.get("language"):
+        phrases = render.translated_phrases(kept, 0, total)
+        texts = ai.translate_lines([p[2] for p in phrases], ctx.sub_lang)
+        translated = [(p[0], p[1], txt) for p, txt in zip(phrases, texts)]
+
+    ass = render.build_ass(kept, 0, total, title, layout, ctx.info["width"], ctx.info["height"], translated,
+                           style=style, brand_color=ctx.brand_color, keywords=c.get("keywords") or (),
+                           aspect=ctx.aspect, hook=o.get("hook") or "full",
+                           handle=ctx.handle if o["brand"] else "", words_in_clip_time=True, duration=total)
+    out = os.path.join(ctx.work, f"{name}.mp4")
+    render.render_clip(ctx.src, out, start, end, ass, layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
+                       src_w=ctx.info["width"], src_h=ctx.info["height"], progress=o["progress"],
+                       progress_color=(ctx.brand_color or "#FFE500"), audio=o["audio"],
+                       music_path=ctx.music if o["music"] else None, logo_path=ctx.logo if o["brand"] else None)
+    at = min(1.5, total / 3)
+    thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
+    cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))
+    return out, thumb, cover, start, end
+
+
+def _trim_source(src, a, b, work):
+    out = os.path.join(work, "source_range.mp4")
+    res = subprocess.run(["ffmpeg", "-y", "-v", "error", "-ss", f"{a:.2f}", "-i", src, "-t", f"{b - a:.2f}",
+                          "-map", "0:v:0", "-map", "0:a:0?", "-c", "copy", "-avoid_negative_ts", "make_zero", out],
+                         capture_output=True, text=True, timeout=1800)
+    if res.returncode != 0 or not os.path.exists(out):
+        raise UserError("Не удалось вырезать выбранный фрагмент видео")
+    os.replace(out, src)
+    return src
+
+
 def process_job(job_id):
     with Session() as s:
         job = s.get(Job, job_id)
         user = s.get(User, job.user_id)
         lang_ui = user.lang
-        params = {c: getattr(job, c) for c in ("source_type", "source_url", "source_key", "prompt", "clips_wanted",
-                                               "clip_length", "sub_lang", "layout", "minutes_charged", "user_id")}
+        s.expunge(job)
+        s.expunge(user)
+    params = {c: getattr(job, c) for c in ("source_type", "source_url", "source_key", "prompt", "clips_wanted",
+                                           "clip_length", "sub_lang", "layout", "minutes_charged", "user_id")}
+    opts = job.options or {}
     work = tempfile.mkdtemp(prefix=f"job{job_id}_", dir=_workdir())
     try:
         # 1. Исходник
@@ -92,6 +196,14 @@ def process_job(job_id):
         elif params["source_type"] == "youtube":
             source.download_youtube(params["source_url"], src)
         info = source.probe(src)
+        trimmed = False
+        ra, rb = float(opts.get("range_start") or 0), float(opts.get("range_end") or 0)
+        if (ra > 0 or rb > 0) and info["duration"] > 0:
+            rb = min(rb or info["duration"], info["duration"])
+            if rb - ra >= 20:
+                _trim_source(src, ra, rb, work)
+                info = source.probe(src)
+                trimmed = True
         duration = info["duration"]
         if duration < 20:
             raise UserError("Видео слишком короткое (меньше 20 секунд)")
@@ -99,21 +211,23 @@ def process_job(job_id):
             raise UserError(f"Видео длиннее {MAX_SOURCE_MINUTES} минут")
         if not info["has_audio"]:
             raise UserError("В видео нет звука — нечего распознавать")
-        minutes = math.ceil(duration / 60)
+        minutes = math.ceil((rb - ra if trimmed else duration) / 60 - 0.001)
         if params["minutes_charged"] <= 0 and not charge_minutes(job_id, params["user_id"], minutes):
             raise UserError(t("err_no_minutes", lang_ui))
         set_status(job_id, "transcribing", 10, duration_sec=duration)
 
-        # 2. Расшифровка
+        # 2. Расшифровка (со словарём пользователя: имена, бренды, термины)
+        vocab = (user.brand or {}).get("vocabulary") or ""
+        kw = {"prompt": vocab} if vocab else {}
         tr = transcribe.transcribe(src, duration, work,
-                                   on_progress=lambda p: set_status(job_id, "transcribing", 10 + 30 * p))
+                                   on_progress=lambda p: set_status(job_id, "transcribing", 10 + 30 * p), **kw)
         if not tr["words"]:
             raise UserError("Не удалось распознать речь в видео")
-        storage_key = f"jobs/{job_id}/transcript.json"
+        tr["duration"] = duration
         tpath = os.path.join(work, "transcript.json")
         with open(tpath, "w", encoding="utf-8") as f:
             json.dump(tr, f, ensure_ascii=False)
-        storage.put_file(tpath, storage_key, "application/json")
+        storage.put_file(tpath, f"jobs/{job_id}/transcript.json", "application/json")
         set_status(job_id, "selecting", 45, language=tr["language"])
 
         # 3. Выбор моментов
@@ -130,34 +244,37 @@ def process_job(job_id):
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
 
         # 4. Монтаж
-        need_translation = params["sub_lang"] in ("uz", "ru") and params["sub_lang"] != tr["language"]
         set_status(job_id, "rendering", 50)
+        ctx = Ctx(src, info, tr, job, user, work)
         for i, c in enumerate(clips):
-            translated = None
-            if need_translation:
-                phrases = render.translated_phrases(tr["words"], c["start"], c["end"])
-                texts = ai.translate_lines([p[2] for p in phrases], params["sub_lang"])
-                translated = [(p[0], p[1], txt) for p, txt in zip(phrases, texts)]
-            ass = render.build_ass(tr["words"], c["start"], c["end"], c["title"], params["layout"],
-                                   info["width"], info["height"], translated)
-            out = os.path.join(work, f"clip_{i + 1}.mp4")
-            render.render_clip(src, out, c["start"], c["end"], ass, params["layout"], work)
-            thumb = render.thumbnail(out, os.path.join(work, f"clip_{i + 1}.jpg"), at=min(1.5, (c["end"] - c["start"]) / 3))
-            vkey = f"jobs/{job_id}/clip_{i + 1}.mp4"
-            tkey = f"jobs/{job_id}/clip_{i + 1}.jpg"
+            out, thumb, cover, _, _ = render_one(ctx, c, f"clip_{i + 1}")
+            vkey, tkey, ckey = (f"jobs/{job_id}/clip_{i + 1}.mp4", f"jobs/{job_id}/clip_{i + 1}.jpg",
+                                f"jobs/{job_id}/clip_{i + 1}_cover.jpg")
             storage.put_file(out, vkey, "video/mp4")
             storage.put_file(thumb, tkey, "image/jpeg")
+            storage.put_file(cover, ckey, "image/jpeg")
             with Session() as s:
                 s.add(Clip(job_id=job_id, start=c["start"], end=c["end"], title=c["title"], caption=c["caption"],
-                           hashtags=c["hashtags"], score=c["score"], video_key=vkey, thumb_key=tkey))
+                           hashtags=c["hashtags"], score=c["score"], video_key=vkey, thumb_key=tkey, cover_key=ckey,
+                           details=c.get("details") or {}, keywords=c.get("keywords") or []))
                 s.commit()
             set_status(job_id, "rendering", 50 + 50 * (i + 1) / len(clips))
-            os.remove(out)
+            for p in (out, thumb, cover):
+                os.remove(p)
 
-        set_status(job_id, "done", 100, finished_at=utcnow())
-        if params["source_type"] == "upload":
+        # 5. Исходник оставляем на KEEP_SOURCE_HOURS — для перемонтажа в редакторе
+        keep_key = ""
+        if KEEP_SOURCE_HOURS > 0:
+            if params["source_type"] == "upload" and not trimmed:
+                keep_key = params["source_key"]
+            else:
+                keep_key = f"sources/{job_id}.mp4"
+                storage.put_file(src, keep_key, "video/mp4")
+        if params["source_type"] == "upload" and keep_key != params["source_key"]:
             storage.delete(params["source_key"])  # исходник больше не нужен — не платим за хранение
+        set_status(job_id, "done", 100, finished_at=utcnow(), source_store_key=keep_key)
         log.info("job %s done: %s clips", job_id, len(clips))
+        _tell_user(params["user_id"], "tg_job_done", n=len(clips), url=f"{BASE_URL}/jobs/{job_id}")
     except Exception as e:
         known = (UserError, source.SourceError, transcribe.TranscribeError, ai.AIError, render.RenderError)
         msg = str(e) if isinstance(e, known) else "Внутренняя ошибка. Мы уже разбираемся."
@@ -166,8 +283,83 @@ def process_job(job_id):
         log.error("job %s failed: %s\n%s", job_id, e, traceback.format_exc())
         refund(job_id)
         set_status(job_id, "failed", 0, error=msg[:500], finished_at=utcnow())
+        _tell_user(params["user_id"], "tg_job_failed", err=msg[:300], url=f"{BASE_URL}/jobs/{job_id}")
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+# ===================== перемонтаж после правок в редакторе =====================
+def claim_rerender():
+    with Session() as s:
+        clip = s.scalars(select(Clip).where(Clip.render_status == "queued").order_by(Clip.id).limit(1)
+                         .with_for_update(skip_locked=True)).first()
+        if not clip:
+            return None
+        clip.render_status, clip.render_error = "rendering", ""
+        s.commit()
+        return clip.id
+
+
+def rerender_clip(clip_id):
+    with Session() as s:
+        clip = s.get(Clip, clip_id)
+        job = clip.job
+        user = s.get(User, job.user_id)
+        spec = {"start": clip.start, "end": clip.end, "title": clip.title, "keywords": clip.keywords,
+                "edits": dict(clip.edits or {})}
+        old = (clip.video_key, clip.thumb_key, clip.cover_key)
+        version = (clip.version or 1) + 1
+        for o in (job, user):
+            s.expunge(o)
+    work = tempfile.mkdtemp(prefix=f"clip{clip_id}_", dir=_workdir())
+    try:
+        if not job.source_store_key or not storage.exists(job.source_store_key):
+            raise UserError("Исходное видео уже удалено — перемонтаж недоступен. Загрузите видео заново.")
+        src = storage.get_file(job.source_store_key, os.path.join(work, "source.mp4"))
+        tpath = storage.get_file(f"jobs/{job.id}/transcript.json", os.path.join(work, "transcript.json"))
+        with open(tpath, encoding="utf-8") as f:
+            tr = json.load(f)
+        info = source.probe(src)
+        ctx = Ctx(src, info, tr, job, user, work)
+        out, thumb, cover, start, end = render_one(ctx, spec, f"c{clip_id}_v{version}")
+        base = f"jobs/{job.id}/clip{clip_id}_v{version}"
+        storage.put_file(out, base + ".mp4", "video/mp4")
+        storage.put_file(thumb, base + ".jpg", "image/jpeg")
+        storage.put_file(cover, base + "_cover.jpg", "image/jpeg")
+        with Session() as s:
+            clip = s.get(Clip, clip_id)
+            clip.video_key, clip.thumb_key, clip.cover_key = base + ".mp4", base + ".jpg", base + "_cover.jpg"
+            clip.start, clip.end, clip.version = round(start, 2), round(end, 2), version
+            if "title" in spec["edits"]:
+                clip.title = spec["edits"]["title"][:200]
+            clip.render_status = "ready"
+            s.commit()
+        for key in old:
+            storage.delete(key)
+        log.info("clip %s re-rendered (v%s)", clip_id, version)
+    except Exception as e:  # noqa: BLE001
+        known = (UserError, source.SourceError, ai.AIError, render.RenderError)
+        msg = str(e) if isinstance(e, known) else "Внутренняя ошибка. Мы уже разбираемся."
+        log.error("clip %s re-render failed: %s\n%s", clip_id, e, traceback.format_exc())
+        with Session() as s:
+            s.execute(update(Clip).where(Clip.id == clip_id).values(render_status="failed", render_error=msg[:500]))
+            s.commit()
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def cleanup_sources():
+    """Удаляем исходники старше KEEP_SOURCE_HOURS (перемонтаж после этого недоступен)."""
+    border = utcnow() - timedelta(hours=KEEP_SOURCE_HOURS)
+    with Session() as s:
+        jobs = s.scalars(select(Job).where(Job.source_store_key != "", Job.finished_at < border).limit(50)).all()
+        for job in jobs:
+            busy = any(c.render_status in ("queued", "rendering") for c in job.clips)
+            if busy:
+                continue
+            storage.delete(job.source_store_key)
+            job.source_store_key = ""
+        s.commit()
 
 
 def _workdir():
@@ -179,9 +371,22 @@ def requeue_stale():
     """После перезапуска воркера задачи «в работе» возвращаются в очередь (минуты повторно не списываются)."""
     with Session() as s:
         n = s.execute(update(Job).where(Job.status.in_(PROCESSING)).values(status="queued", progress=0)).rowcount
+        m = s.execute(update(Clip).where(Clip.render_status == "rendering").values(render_status="queued")).rowcount
         s.commit()
-    if n:
-        log.info("requeued %s stale jobs", n)
+    if n or m:
+        log.info("requeued %s stale jobs, %s clips", n, m)
+
+
+def _tell_user(user_id, key, **kw):
+    """Сообщение клиенту в Telegram, если он подключил бота в настройках."""
+    if not notify.bot_enabled():
+        return
+    with Session() as s:
+        u = s.get(User, user_id)
+        if not u or not u.tg_chat_id:
+            return
+        chat, lang = u.tg_chat_id, u.lang
+    notify.send_user(chat, t(key, lang, **kw))
 
 
 # ===== Публикации в Instagram =====
@@ -196,10 +401,15 @@ def process_posts():
             if not acc:
                 post.status, post.error = "failed", "Instagram не подключён"
                 continue
+            if post.clip.render_status in ("queued", "rendering"):
+                post.attempts -= 1  # клип ещё перемонтируется — опубликуем новую версию чуть позже
+                continue
             try:
                 video_url = storage.url(post.clip.video_key, expires=24 * 3600)
-                post.container_id = instagram.create_reel_container(acc.ig_user_id, acc.access_token, video_url,
-                                                                    post.caption)
+                cover_url = storage.url(post.clip.cover_key, expires=24 * 3600) if post.clip.cover_key else None
+                args = (acc.ig_user_id, acc.access_token, video_url, post.caption)
+                post.container_id = (instagram.create_reel_container(*args, cover_url=cover_url) if cover_url
+                                     else instagram.create_reel_container(*args))
                 post.status = "processing"
             except instagram.IGError as e:
                 post.status, post.error = "failed", str(e)[:500]
@@ -207,6 +417,7 @@ def process_posts():
 
         processing = s.scalars(select(Post).where(Post.status == "processing").limit(20)
                                .with_for_update(skip_locked=True)).all()
+        done = []
         for post in processing:
             acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == post.user_id)).first()
             try:
@@ -214,13 +425,37 @@ def process_posts():
                 if code == "FINISHED":
                     post.media_id, post.permalink = instagram.publish_container(acc.ig_user_id, post.container_id,
                                                                                 acc.access_token)
-                    post.status = "published"
+                    post.status, post.published_at = "published", utcnow()
+                    done.append((post.user_id, "tg_post_published", {"url": post.permalink or BASE_URL}))
                 elif code in ("ERROR", "EXPIRED"):
                     post.status, post.error = "failed", f"Instagram: {detail or code}"[:500]
+                    done.append((post.user_id, "tg_post_failed", {"err": post.error}))
             except instagram.IGError as e:
                 post.attempts += 1
                 if post.attempts >= 5:
                     post.status, post.error = "failed", str(e)[:500]
+        s.commit()
+    for uid, key, kw in done:
+        _tell_user(uid, key, **kw)
+
+
+def refresh_insights():
+    """Раз в несколько часов обновляем просмотры/охват/лайки опубликованных Reels."""
+    border = utcnow() - timedelta(hours=3)
+    since = utcnow() - timedelta(days=45)
+    with Session() as s:
+        posts = s.scalars(select(Post).where(Post.status == "published", Post.media_id != "",
+                                             Post.created_at > since)
+                          .where((Post.insights_at.is_(None)) | (Post.insights_at < border)).limit(40)).all()
+        for post in posts:
+            acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == post.user_id)).first()
+            post.insights_at = utcnow()
+            if not acc:
+                continue
+            try:
+                post.insights = instagram.media_insights(post.media_id, acc.access_token)
+            except instagram.IGError as e:
+                log.info("insights %s: %s", post.media_id, e)
         s.commit()
 
 
@@ -239,15 +474,23 @@ def main():
     init_db()
     requeue_stale()
     log.info("worker started")
-    last_posts = last_tokens = 0.0
+    last = {"posts": 0.0, "tokens": 0.0, "insights": 0.0, "cleanup": 0.0}
+    every = {"posts": 20, "tokens": 6 * 3600, "insights": 1800, "cleanup": 3600}
+    tasks = {"posts": process_posts, "tokens": refresh_tokens, "insights": refresh_insights,
+             "cleanup": cleanup_sources}
     while True:
         try:
-            if time.time() - last_posts > 20:
-                process_posts()
-                last_posts = time.time()
-            if time.time() - last_tokens > 6 * 3600:
-                refresh_tokens()
-                last_tokens = time.time()
+            for name, fn in tasks.items():
+                if time.time() - last[name] > every[name]:
+                    last[name] = time.time()
+                    try:
+                        fn()
+                    except Exception:  # noqa: BLE001
+                        log.exception("%s failed", name)
+            clip_id = claim_rerender()  # правки клиента — быстрее, чем новые видео
+            if clip_id:
+                rerender_clip(clip_id)
+                continue
             job_id = claim_job()
             if job_id:
                 log.info("processing job %s", job_id)
