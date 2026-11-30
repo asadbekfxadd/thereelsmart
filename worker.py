@@ -24,7 +24,7 @@ import storage
 from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
-from pipeline import ai, analysis, director, instagram, render, source, transcribe, vision
+from pipeline import ai, analysis, director, instagram, render, source, tracking, transcribe, vision
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
@@ -168,8 +168,11 @@ def plan_clip(tr, duration, c, base_opts, base_style):
     kws = {render._norm(x) for x in (c.get("keywords") or [])}
     emphasis = {i for i, w in enumerate(words) if start <= w["start"] < end and render._norm(w["word"]) in kws}
     # мало речи (спорт, экшен) — паузы не режем: «тишина» там и есть самое интересное
-    if analysis.speech_coverage(words, start, end) < 0.35:
+    action = analysis.speech_coverage(words, start, end) < 0.35 or bool(details.get("replay")) \
+        or bool(details.get("action"))
+    if action:  # экшен: без джамп-катов и без зума (зум срезает голову и ноги — хайкик уходит за кадр)
         o["jumpcuts"] = o["fillers"] = False
+        o["zoom"] = False
         teaser = None
     zl = _num(video.get("zoom"), 100, 135, 112) / 100 - 1
     plan = dict(fillers=o["fillers"], deleted=deleted, zoom=o["zoom"] and zl > 0.005, segments=tr["segments"],
@@ -182,7 +185,8 @@ def plan_clip(tr, duration, c, base_opts, base_style):
     rp = details.get("replay")
     if o.get("replay") and isinstance(rp, (int, float)) and start + 0.5 <= rp <= end - 0.2 \
             and not edits.get("no_replay"):
-        pieces, kept, replay_at = render.add_replay(pieces, kept, float(rp), zoom=min(1.35, 1 + max(zl, 0.12) * 2))
+        pieces, kept, replay_at = render.add_replay(pieces, kept, float(rp),
+                                                    zoom=1.0 if action else min(1.35, 1 + max(zl, 0.12) * 2))
     total = render.total_duration(pieces)
     emo = director.emoji_moments(kept, details.get("emojis")) if o.get("emoji") else []
     stickers = []
@@ -209,7 +213,7 @@ def plan_clip(tr, duration, c, base_opts, base_style):
     lg = overlay.get("logo") or {}
     return {"start": start, "end": end, "o": o, "style": style, "title": title, "pieces": pieces, "kept": kept,
             "total": total, "emoji": emo, "stickers": stickers, "texts": texts, "sfx": sfx, "teaser": teaser,
-            "replay_at": replay_at, "filter": video.get("filter") if video.get("filter") in FILTERS else ("vivid" if o.get("color") else "none"),
+            "replay_at": replay_at, "action": action, "filter": video.get("filter") if video.get("filter") in FILTERS else ("vivid" if o.get("color") else "none"),
             "voice": _num(audio.get("voice"), 0, 200, 100) / 100,
             "music_on": bool(audio["music_on"]) if "music_on" in audio else bool(o.get("music")),
             "music_vol": _num(audio.get("music"), 0, 100, 22) / 100, "sfx_vol": _num(audio.get("sfx"), 0, 100, 45) / 100,
@@ -251,6 +255,16 @@ def render_one(ctx: Ctx, c: dict, name: str):
     o, pieces, kept, total, style, title = pl["o"], pl["pieces"], pl["kept"], pl["total"], pl["style"], pl["title"]
     start, end = pl["start"], pl["end"]
     layout = ctx.layout
+    render_layout = None
+    src_w, src_h = ctx.info["width"], ctx.info["height"]
+    out_w0, out_h0 = render.frame_size(ctx.aspect)
+    if pl["action"] and layout in ("face", "crop") and src_w and src_h and src_w / src_h > out_w0 / out_h0 + 0.03:
+        # экшен: «оператор» ведёт камеру за бойцами, чтобы удары не уходили за кадр
+        track = tracking.track_action(ctx.src, start, end, src_w, src_h)
+        share = (out_w0 / out_h0) / (src_w / src_h)
+        pieces, found = tracking.assign(pieces, track, share)
+        if found:
+            layout, render_layout = "crop", "track"
     if layout == "face":
         faces = render.detect_faces(ctx.src, start, end, ctx.info["width"], ctx.info["height"])
         pieces, found = render.assign_framing(pieces, faces)
@@ -290,7 +304,7 @@ def render_one(ctx: Ctx, c: dict, name: str):
     sfx = None
     if pl["sfx"]:
         sfx = director.sfx_track(pl["sfx"], total, os.path.join(ctx.work, f"{name}_sfx.wav"))
-    render.render_clip(ctx.src, out, start, end, ass, layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
+    render.render_clip(ctx.src, out, start, end, ass, render_layout or layout, ctx.work, pieces=pieces, aspect=ctx.aspect,
                        src_w=ctx.info["width"], src_h=ctx.info["height"], progress=o["progress"],
                        progress_color=(ctx.brand_color or "#FFE500"), audio=o["audio"],
                        music_path=music if pl["music_on"] else None,
@@ -420,6 +434,9 @@ def process_job(job_id):
         if len(clips) < n and action_mode:  # экшен: AI нашёл меньше, чем просили, — добираем самыми «живыми» местами
             clips += analysis.fill_clips(tl, clips, n - len(clips), lo, hi, duration)
             clips.sort(key=lambda c: -c["score"])
+        if action_mode:  # запоминаем: при перемонтаже в редакторе тоже ведём камеру за действием
+            for c in clips:
+                c["details"] = {**(c.get("details") or {}), "action": True}
         if not clips:
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
         job_log(job_id, lang_ui, "lg_moments", n=len(clips), best=max(c["score"] for c in clips))

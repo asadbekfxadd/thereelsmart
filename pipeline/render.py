@@ -724,19 +724,36 @@ COLOR_PRESETS = {
 }
 
 
-def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=False):
-    """Фильтр кадрирования одного куска под формат out_w×out_h."""
+def _frame_filter(layout, src_w, src_h, out_w, out_h, cx=0.5, zoom=1.0, color=False, path=None, cw=None,
+                  speed=1.0):
+    """Фильтр кадрирования одного куска под формат out_w×out_h.
+    layout="track": камера едет по path (см. tracking.py); cw — ширина кадра в долях исходника."""
     aspect = next((a for a, wh in ASPECTS.items() if wh == (out_w, out_h)), "9:16")
     fy = FG_Y.get(aspect, 0.5)
     src_ar = src_w / src_h if src_w and src_h else 16 / 9
     out_ar = out_w / out_h
-    if abs(src_ar - out_ar) < 0.03:
+    if layout == "track" and src_ar > out_ar + 0.03 and path:
+        from . import tracking
+        share = out_ar / src_ar
+        cw = max(share, min(1.0, cw or share))
+        if cw <= share * 1.001:
+            sw = _even(out_h * src_ar)
+            x = tracking.x_expr(path, sw, out_w, speed)
+            f = f"scale={sw}:{out_h},crop={out_w}:{out_h}:{x}:0"
+        else:  # бойцы разошлись — кадр шире, на размытом фоне, чтобы оба целиком
+            cpx = _even(src_w * cw)
+            x = tracking.x_expr(path, src_w, cpx, speed)
+            f = (f"split=2[ba][bb];[ba]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
+                 f"boxblur=luma_radius=28:luma_power=2,eq=brightness=-0.08[bg];"
+                 f"[bb]crop={cpx}:{src_h}:{x}:0,scale={out_w}:-2[fg];[bg][fg]overlay=(W-w)/2:(H-h)*{fy}")
+        zoom = 1.0  # экшен: сверху и снизу не режем — хайкик и ноги в кадре
+    elif abs(src_ar - out_ar) < 0.03:
         f = f"scale={out_w}:{out_h}"
-    elif layout in ("crop", "face") and src_ar > out_ar:
+    elif layout in ("crop", "face", "track") and src_ar > out_ar:
         sw, sh = _even(out_h * src_ar), out_h
         x = int(min(max(cx * sw - out_w / 2, 0), sw - out_w))
         f = f"scale={sw}:{sh},crop={out_w}:{out_h}:{x}:0"
-    elif layout in ("crop", "face"):
+    elif layout in ("crop", "face", "track"):
         f = f"scale={out_w}:-2,crop={out_w}:{out_h}:0:(ih-{out_h})*0.4"
     else:
         f = (f"split=2[ba][bb];[ba]scale={out_w}:{out_h}:force_original_aspect_ratio=increase,crop={out_w}:{out_h},"
@@ -774,7 +791,8 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         piece = os.path.join(workdir, f"piece_{tag}_{n}.mkv")
         d = p["b"] - p["a"]
         sp = max(0.25, min(1.0, p.get("speed", 1.0)))
-        vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0), color=color)
+        vf = _frame_filter(layout, src_w, src_h, out_w, out_h, p.get("cx", 0.5), p.get("zoom", 1.0), color=color,
+                           path=p.get("path"), cw=p.get("cw"), speed=sp)
         af = "aresample=44100,aformat=sample_fmts=s16:channel_layouts=stereo"
         if sp < 0.999:  # замедленный повтор: кадры растягиваем, звук тише и медленнее (под «бум»)
             vf = f"setpts=PTS/{sp:.3f},fps={FPS}," + vf
