@@ -103,6 +103,7 @@ def fake_translate(lines, lang):
 
 
 transcribe.transcribe = fake_transcribe
+REAL_SELECT = ai.select_clips
 ai.select_clips = fake_select
 ai.translate_lines = fake_translate
 worker.transcribe.transcribe = fake_transcribe
@@ -111,7 +112,7 @@ worker.transcribe.transcribe = fake_transcribe
 def fake_drive(url, out):
     if "broken" in url:
         raise source.SourceError("Google Drive: файл недоступен.")
-    shutil.copyfile(ACTION_VIDEO if "Action" in url else VIDEO, out)
+    shutil.copyfile(WIDE_VIDEO if "Wide" in url else ACTION_VIDEO if "Action" in url else VIDEO, out)
     return out
 
 
@@ -845,6 +846,63 @@ with models.Session() as s:
     check(all(d >= 7 for d in durs), f"клипы не съедены джамп-катами: {[round(d, 1) for d in durs]}")
     check(all(abs(d - (c.end - c.start)) < 1.5 for d, c in zip(durs, j.clips)),
           "длина видео совпадает с длиной на карточке")
+
+
+# ---- бой 16:9: AI смотрит кадры (удары), повтор slow-mo, камера ведёт бойцов; битый JSON от AI не роняет задачу ----
+WIDE_VIDEO = os.path.join(STORE, "wide_fight.mp4")
+subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", "color=c=0x303030:s=1280x720:r=30:d=40",
+                "-f", "lavfi", "-i", "color=c=white:s=90x420:r=30:d=40", "-f", "lavfi", "-i", "anoisesrc=d=40:c=pink:a=0.05",
+                "-filter_complex", "[0:v][1:v]overlay=x='100+1000*(0.5-0.5*cos(t*0.8))':y=150[v]",
+                "-map", "[v]", "-map", "2:a", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", WIDE_VIDEO], check=True)
+VISION_CALLS = {"n": 0}
+
+
+def fake_claude(content, system="", max_tokens=0, timeout=0):
+    if isinstance(content, list):  # раскадровка для «AI смотрит видео»
+        VISION_CALLS["n"] += 1
+        VISION_CALLS["imgs"] = sum(1 for b in content if b.get("type") == "image")
+        return ('{"events": [{"t": 6.0, "type": "jab", "intensity": 5}, {"t": 6.7, "type": "cross", "intensity": 6},'
+                '{"t": 7.4, "type": "high kick", "intensity": 9}, {"t": 24.0, "type": "body kick", "intensity": 7},'
+                '{"t": 24.8, "type": "hook", "intensity": 8},], "highlights": [{"start": 4.8, "end": 13.0, "score": 96,'
+                '"replay": 7.4, "title": "Серия и хайкик в голову", "caption": "Смотри до конца", "hashtags": ["mma"]}')
+    return '{"clips": [{"start": 1, "end": 9, "title": "oops" "caption": }'  # битый JSON — отбор по тексту падает
+
+
+worker.transcribe.transcribe, worker.ai.select_clips = fake_transcribe_sparse, REAL_SELECT
+real_claude, ai.claude = ai.claude, fake_claude
+r = postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.com/file/d/1WideFight1/view",
+                    "clips_wanted": "3", "prompt": "яркие моменты боя, хайкики и серии ударов",
+                    "zoom": "1", "replay": "1", "sfx": "1", "teaser": "1"}, headers={"Accept": "application/json"})
+WJ = int(r.get_json()["redirect"].rsplit("/", 1)[1])
+run_worker()
+ai.claude = real_claude
+worker.transcribe.transcribe, worker.ai.select_clips = fake_transcribe, fake_select
+with models.Session() as s:
+    j = s.get(models.Job, WJ)
+    check(j.status == "done", f"бой обработан ({j.error})")
+    check(VISION_CALLS["n"] >= 1 and VISION_CALLS.get("imgs", 0) >= 3, f"AI получил кадры: {VISION_CALLS}")
+    titles = [c.title for c in j.clips]
+    check("Серия и хайкик в голову" in titles, f"хайлайт от AI: {titles}")
+    best = next(c for c in j.clips if c.title == "Серия и хайкик в голову")
+    check((best.details or {}).get("replay") == 7.4 and (best.details or {}).get("action"), f"повтор и экшен: {best.details}")
+    d = source.probe(os.path.join(STORE, best.video_key))["duration"]
+    check(d > (best.end - best.start) + 1.0, f"slow-mo повтор удлинил клип: {d:.1f} c при отрезке {best.end - best.start:.1f}")
+    check(len(j.clips) == 3, f"клипов столько, сколько просили: {len(j.clips)}")
+    check(any("high kick" in (x.get("m") or "") for x in (j.log or [])), "в ленте монтажа видно, что AI нашёл удары")
+    u = s.get(models.User, j.user_id)
+    pl = worker.plan_clip(worker.json.load(open(os.path.join(STORE, f"jobs/{WJ}/transcript.json"))), 40,
+                          {"start": best.start, "end": best.end, "title": best.title, "details": best.details}, 
+                          {**worker.DEFAULT_OPTIONS, **(j.options or {})}, j.caption_style)
+    check(pl["action"] and not any(p.get("zoom", 1) > 1.001 for p in pl["pieces"]), "у экшена нет зума (голова и ноги в кадре)")
+    check(pl["replay_at"] is not None, "в плане есть повтор удара")
+    # кадр клипа: «боец» виден (камера ведёт его)
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", os.path.join(STORE, best.video_key), "-vf",
+                          "fps=2,scale=270:480,format=gray", "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                         capture_output=True).stdout
+    import numpy as _np
+    fr = _np.frombuffer(raw, _np.uint8).reshape(-1, 480, 270)
+    seen = [int(((f > 200).sum(axis=0) > 60).sum()) for f in fr]
+    check(sum(1 for v in seen if v < 6) <= 2, f"боец в кадре всё время: {seen}")
 
 # ---- миграция: недостающая колонка добавляется сама ----
 with models.engine.begin() as conn:

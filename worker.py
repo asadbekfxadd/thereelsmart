@@ -274,8 +274,11 @@ def render_one(ctx: Ctx, c: dict, name: str):
     translated = None
     if ctx.sub_lang in ("uz", "ru") and ctx.sub_lang != ctx.tr.get("language"):
         phrases = render.translated_phrases(kept, 0, total)
-        texts = ai.translate_lines([p[2] for p in phrases], ctx.sub_lang)
-        translated = [(p[0], p[1], txt) for p, txt in zip(phrases, texts)]
+        try:
+            texts = ai.translate_lines([p[2] for p in phrases], ctx.sub_lang)
+            translated = [(p[0], p[1], txt) for p, txt in zip(phrases, texts)]
+        except Exception as e:  # noqa: BLE001 — без перевода лучше, чем без клипа
+            log.warning("translate failed: %s", e)
 
     logo = ctx._asset(pl["logo_key"], f"{name}_logo") if pl["logo_key"] else ctx.logo
     music = ctx._asset(pl["music_key"], f"{name}_music") if pl["music_key"] else ctx.music
@@ -427,7 +430,7 @@ def process_job(job_id):
             try:
                 raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
                                       lohi=(lo, hi), timeline=analysis.timeline_text(tl))
-            except ai.AIError as e:
+            except Exception as e:  # noqa: BLE001 — AI подвёл: режем по речи/движению, а не роняем задачу
                 log.warning("AI select failed, fallback: %s", e)
                 raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
             clips = render.normalize_clips(raw, tr["words"], tr["segments"], duration, lo, hi, n)
@@ -437,6 +440,8 @@ def process_job(job_id):
         if action_mode:  # запоминаем: при перемонтаже в редакторе тоже ведём камеру за действием
             for c in clips:
                 c["details"] = {**(c.get("details") or {}), "action": True}
+                if not (c.get("title") or "").strip():
+                    c["title"] = vision.default_title([], meta_lang)
         if not clips:
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
         job_log(job_id, lang_ui, "lg_moments", n=len(clips), best=max(c["score"] for c in clips))

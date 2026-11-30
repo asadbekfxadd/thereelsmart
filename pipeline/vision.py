@@ -121,10 +121,9 @@ Reply with JSON only:
 {{"events": [{{"t": 12.3, "type": "high kick", "intensity": 9}}],
 "highlights": [{{"start": 10.5, "end": 17.0, "score": 92, "replay": 12.3, "title": "...", "caption": "...",
 "hashtags": ["..."]}}]}}"""})
-    raw = ai.claude(content, system=SYSTEM, max_tokens=5000, timeout=240)
     try:
-        data = ai._json(raw)
-    except (ai.AIError, ValueError):
+        data = ai.claude_json(content, system=SYSTEM, max_tokens=6000, timeout=240)
+    except ai.AIError:
         return [], []
     if not isinstance(data, dict):
         return [], []
@@ -251,7 +250,7 @@ def default_title(types, lang="ru"):
     if "takedown" in ts or "throw" in ts:
         return t["takedown"]
     strikes = sum(1 for x in types if x not in ("dodge", "counter", "reaction"))
-    if strikes >= 3:
+    if strikes >= 2:
         return t["combo"].format(n=strikes)
     return t["one"] if strikes else t["any"]
 

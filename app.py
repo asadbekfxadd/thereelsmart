@@ -4,6 +4,7 @@ import json
 import os
 import re
 import secrets
+import requests
 import tempfile
 import uuid
 import zipfile
@@ -901,6 +902,9 @@ def ig_callback():
         data = instagram.exchange_code(request.args["code"].split("#")[0])
     except instagram.IGError as e:
         flash(str(e), "error")
+        return redirect(url_for("settings"))
+    except requests.RequestException:
+        flash("Instagram не ответил, попробуйте ещё раз через минуту", "error")
         return redirect(url_for("settings"))
     acc = g.user.instagram or InstagramAccount(user_id=g.user.id)
     acc.ig_user_id, acc.username = data["ig_user_id"], data["username"]

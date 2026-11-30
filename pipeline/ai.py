@@ -71,11 +71,117 @@ def claude(prompt, system="", max_tokens=4000, timeout=180):
     raise AIError(f"Ошибка AI ({last})")
 
 
+def _repair(s):
+    """Типичные огрехи JSON от модели: запятая перед скобкой, ```json-обёртка, «умные» кавычки вокруг ключей,
+    пропущенная запятая между объектами/строками, обрыв ответа на середине."""
+    s = s.strip().removeprefix("```json").removeprefix("```").removesuffix("```").strip()
+    s = re.sub(r",\s*([}\]])", r"\1", s)
+    s = re.sub(r"}\s*{", "},{", s)
+    s = re.sub(r'"\s*\n\s*"', '",\n"', s)
+    s = re.sub(r"([}\]\d])\s*\n\s*\"", r'\1,\n"', s)
+    return s
+
+
+def _quotes(s):
+    """Кавычка внутри текста («Удар "в голову"») ломает JSON: экранируем те, после которых не идёт , : } ]."""
+    out, in_str, esc = [], False, False
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                j = i + 1
+                while j < len(s) and s[j] in " \t\r\n":
+                    j += 1
+                if j >= len(s) or s[j] in ",:}]":
+                    in_str = False
+                else:
+                    out.append("\\")
+        elif ch == '"':
+            in_str = True
+        out.append(ch)
+    return "".join(out)
+
+
+def _close(s):
+    """Ответ оборвался (кончились токены): отрезаем недописанный хвост и закрываем скобки."""
+    stack, in_str, esc, last_ok = [], False, False, 0
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack:
+                stack.pop()
+            last_ok = i + 1
+            if not stack:
+                return s[:last_ok]
+    if not stack:
+        return s
+    cut = s[:last_ok]
+    depth = []
+    in_str = esc = False
+    for ch in cut:
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            depth.append("}" if ch == "{" else "]")
+        elif ch in "}]" and depth:
+            depth.pop()
+    return re.sub(r",\s*$", "", cut) + "".join(reversed(depth))
+
+
 def _json(text):
-    m = re.search(r"\{.*\}|\[.*\]", text, re.S)
-    if not m:
+    """JSON из ответа модели. Чиним мелкие огрехи; если не вышло — AIError (вызывающий повторит или откатится)."""
+    text = text or ""
+    start = min([i for i in (text.find("{"), text.find("[")) if i >= 0], default=-1)
+    if start < 0:
         raise AIError("AI вернул не JSON")
-    return json.loads(m.group(0))
+    body = text[start:]
+    end = max(body.rfind("}"), body.rfind("]"))
+    candidates = [body[:end + 1] if end >= 0 else body]
+    candidates += [_repair(candidates[0]), _quotes(_repair(candidates[0])), _close(_quotes(_repair(body)))]
+    for c in candidates:
+        try:
+            return json.loads(c)
+        except (ValueError, TypeError):
+            continue
+    raise AIError("AI вернул повреждённый JSON")
+
+
+def claude_json(prompt, system="", max_tokens=4000, timeout=180, tries=2):
+    """claude() + разбор JSON; при битом ответе спрашиваем ещё раз."""
+    last = None
+    rule = ("Reply with valid JSON only, no text around it. Inside string values never use the \" character: "
+            "use «» or ' for quotes.")
+    system = f"{system}\n\n{rule}" if system else rule
+    for _ in range(tries):
+        try:
+            return _json(claude(prompt, system=system, max_tokens=max_tokens, timeout=timeout))
+        except AIError as e:
+            last = e
+            if "ANTHROPIC_API_KEY" in str(e):
+                break
+    raise last
 
 
 def transcript_lines(segments, max_chars=300_000):
@@ -145,7 +251,7 @@ Start each clip exactly at the first word of its hook sentence, and end it right
 
 Reply with JSON only:
 {{"clips": [{{"start": 12.3, "end": 48.9, "score": 87, "hook": 90, "flow": 80, "value": 85, "trend": 70, "title": "...", "caption": "...", "hashtags": ["..."], "reason": "...", "keywords": ["..."], "teaser_start": 30.1, "teaser_end": 33.0, "emojis": [{{"word": "...", "emoji": "🔥"}}]}}]}}"""
-    data = _json(claude(prompt, system=SELECT_SYSTEM, max_tokens=6000))
+    data = claude_json(prompt, system=SELECT_SYSTEM, max_tokens=8000)
     clips = data.get("clips", data) if isinstance(data, dict) else data
     return [c for c in clips if isinstance(c, dict)]
 
@@ -171,7 +277,7 @@ Current caption: {caption or "-"}
 Write a better version in {lang}. Tone: {TONES.get(tone, TONES["viral"])}.
 Reply with JSON only: {{"title": "max 7 words, no emoji", "caption": "1-3 short sentences ending with a call to action",
 "hashtags": ["5-8 hashtags without #"]}}"""
-    data = _json(claude(prompt, max_tokens=1200, timeout=60))
+    data = claude_json(prompt, max_tokens=1200, timeout=60)
     if not isinstance(data, dict):
         raise AIError("AI вернул не то")
     return {"title": str(data.get("title") or title or "")[:120], "caption": str(data.get("caption") or "")[:1500],
@@ -189,7 +295,7 @@ def translate_lines(lines, target_lang):
         prompt = (f"Translate each subtitle line into {lang}. Keep it short and natural for on-screen captions. "
                   f"Return JSON: {{\"lines\": [..]}} with exactly {len(batch)} strings in the same order.\n\n"
                   + json.dumps(batch, ensure_ascii=False))
-        data = _json(claude(prompt, max_tokens=4000))
+        data = claude_json(prompt, max_tokens=4000)
         res = data.get("lines", []) if isinstance(data, dict) else data
         if len(res) != len(batch):
             res = (res + batch)[:len(batch)]  # не потеряем строки, если AI ошибся в количестве
