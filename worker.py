@@ -21,7 +21,7 @@ from sqlalchemy import select, update
 
 import notify
 import storage
-from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
+from config import ADMIN_EMAILS, BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
 from pipeline import ai, analysis, director, instagram, render, source, tracking, transcribe, vision
@@ -92,6 +92,9 @@ def claim_job():
 
 
 # ===================== общий монтаж одного клипа =====================
+PROMO_SITE = os.getenv("PROMO_SITE") or re.sub(r"^https?://(www\.)?", "", BASE_URL).split("/")[0]
+
+
 class Ctx:
     """Всё, что нужно для монтажа клипов одной задачи."""
 
@@ -106,6 +109,9 @@ class Ctx:
         self.logo = self._asset(brand.get("logo_key"), "logo")
         self.music = self._asset(brand.get("music_key"), "music")
         self._faces = {}
+        # реклама TheReelSmart — только в клипах бесплатного тарифа (админам не ставим)
+        is_free = not user.plan_active and (user.email or "").lower() not in ADMIN_EMAILS
+        self.promo = {"lang": user.lang or "uz", "site": PROMO_SITE} if is_free else None
 
     def _asset(self, key, name):
         if not key:
@@ -314,7 +320,8 @@ def render_one(ctx: Ctx, c: dict, name: str):
                        logo_path=logo if pl["logo_on"] else None, color=pl["filter"], sfx_path=sfx, emojis=emojis,
                        logo_pos=pl["logo_pos"], logo_size=pl["logo_size"], logo_opacity=pl["logo_opacity"],
                        voice_vol=pl["voice"], music_vol=pl["music_vol"], sfx_vol=pl["sfx_vol"],
-                       hdr=bool(ctx.info.get("hdr")), fps=60 if (ctx.info.get("fps") or 0) >= 49 else 30)
+                       hdr=bool(ctx.info.get("hdr")), fps=60 if (ctx.info.get("fps") or 0) >= 49 else 30,
+                       promo=ctx.promo)
     at = min(1.5, total / 3)
     thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
     cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))

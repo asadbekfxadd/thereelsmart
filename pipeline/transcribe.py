@@ -82,7 +82,15 @@ def transcribe(src, duration, workdir, language=None, on_progress=None, prompt=N
         part = os.path.join(workdir, f"audio_{n}.mp3")
         extract_audio(src, part, offset, length)
         res = _call_api(part, language, prompt)
-        detected = detected or res.get("language")
+        if not language:
+            got = _norm_lang(res.get("language"))
+            if got in MISDETECTED_AS_UZ:
+                # Whisper часто принимает узбекскую речь за турецкую/азербайджанскую — переслушиваем как узбекскую
+                res = _call_api(part, "uz", prompt)
+                got = "uz"
+            if got in ("uz", "ru", "en"):
+                language = got  # остальные куски — на том же языке, без повторного угадывания
+        detected = detected or language or res.get("language")
         for s in res.get("segments", []) or []:
             text = (s.get("text") or "").strip()
             if text:
@@ -100,7 +108,11 @@ def transcribe(src, duration, workdir, language=None, on_progress=None, prompt=N
     return {"language": _norm_lang(detected), "segments": segments, "words": words}
 
 
-_LANG = {"uzbek": "uz", "russian": "ru", "english": "en", "kazakh": "kk", "tajik": "tg", "turkish": "tr"}
+# Рынок — Узбекистан: тюркские языки, с которыми Whisper путает узбекский, считаем узбекским
+MISDETECTED_AS_UZ = {x.strip() for x in os.getenv("MISDETECTED_AS_UZ", "tr,az,tk,kk,ky,ug,tt,ba").split(",") if x.strip()}
+
+_LANG = {"uzbek": "uz", "russian": "ru", "english": "en", "kazakh": "kk", "tajik": "tg", "turkish": "tr",
+         "azerbaijani": "az", "turkmen": "tk", "kyrgyz": "ky", "uyghur": "ug", "tatar": "tt", "bashkir": "ba"}
 
 
 def _norm_lang(lang):

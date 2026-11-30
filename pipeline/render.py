@@ -817,9 +817,10 @@ def _run(cmd, cwd=None, timeout=1800):
 def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=None, *, pieces=None,
                 aspect="9:16", src_w=0, src_h=0, progress=False, progress_color="FFE500", audio=False,
                 music_path=None, logo_path=None, color=False, sfx_path=None, emojis=(), logo_pos="tr",
-                logo_size=0.16, logo_opacity=0.88, voice_vol=1.0, music_vol=0.22, sfx_vol=0.45, hdr=False, fps=None):
+                logo_size=0.16, logo_opacity=0.88, voice_vol=1.0, music_vol=0.22, sfx_vol=0.45, hdr=False, fps=None, promo=None):
     """Собирает готовый клип. pieces — план из plan_pieces (без него — один кусок start..end).
-    emojis — [(t_start, t_end, png, x, y)]; sfx_path — дорожка звуковых эффектов (wav)."""
+    emojis — [(t_start, t_end, png, x, y)]; sfx_path — дорожка звуковых эффектов (wav).
+    promo — {lang, site}: плашка TheReelSmart на весь клип + рекламная концовка (бесплатный тариф)."""
     os.makedirs(workdir, exist_ok=True)
     out_w, out_h = frame_size(aspect)
     fps = int(fps or FPS)  # 60 к/с для спорта, если исходник снят в 60 — движение плавнее
@@ -891,7 +892,17 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         graph.append(f"[{vlast}][em{n}]overlay={ex}:{ey}:enable='between(t,{ea:.2f},{eb:.2f})'[ve{n}]")
         vlast = f"ve{n}"
         idx += 1
-    graph.append(f"[{vlast}]ass={ass_name}{fonts}[v]")
+    outro = PROMO_OUTRO if promo else 0.0
+    promo_name = f"promo_{tag}.ass"
+    if promo:
+        with open(os.path.join(workdir, promo_name), "w", encoding="utf-8") as f:
+            f.write(promo_ass(promo, total, aspect))
+        graph.append(f"[{vlast}]tpad=stop_mode=clone:stop_duration={outro:.3f}[vpad]")
+        vlast = "vpad"
+        graph.append(f"[{vlast}]ass={ass_name}{fonts}[vs]")
+        graph.append(f"[vs]ass={promo_name}{fonts}[v]")
+    else:
+        graph.append(f"[{vlast}]ass={ass_name}{fonts}[v]")
     alast = "0:a"
     if abs(voice_vol - 1.0) > 0.01:  # громкость голоса из редактора
         graph.append(f"[0:a]volume={voice_vol:.2f}[vv]")
@@ -911,12 +922,13 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
         inputs += ["-i", sfx_path]
         graph.append(f"[{alast}]{achain}aresample=44100,aformat=channel_layouts=stereo[vx]")
         graph.append(f"[{idx}:a]aresample=44100,aformat=channel_layouts=stereo,volume={sfx_vol:.2f}[fx]")
-        graph.append(f"[vx][fx]amix=inputs=2:duration=first:normalize=0,{fade}alimiter=limit=0.95[a]")
+        graph.append(f"[vx][fx]amix=inputs=2:duration=first:normalize=0,{fade}alimiter=limit=0.95[a0]")
         idx += 1
     else:
-        graph.append(f"[{alast}]{achain}{fade}aresample=44100[a]")
+        graph.append(f"[{alast}]{achain}{fade}aresample=44100[a0]")
+    graph.append(f"[a0]apad=pad_dur={outro + 0.1:.3f}[a]" if outro else "[a0]anull[a]")
     cmd = ["ffmpeg", "-y", "-v", "error", *inputs, "-filter_complex", ";".join(graph),
-           "-map", "[v]", "-map", "[a]", "-t", f"{total:.3f}",
+           "-map", "[v]", "-map", "[a]", "-t", f"{total + outro:.3f}",
            # качество под Instagram: он всё равно пережимает, поэтому отдаём ему максимально чистую картинку
            "-c:v", "libx264", "-preset", os.getenv("X264_PRESET", "faster"), "-crf", os.getenv("X264_CRF", "17"),
            "-profile:v", "high", "-level", "4.2", "-maxrate", "16M", "-bufsize", "32M", "-pix_fmt", "yuv420p",
@@ -930,7 +942,7 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
                 os.remove(os.path.join(workdir, f"piece_{tag}_{n}.mkv"))
             except FileNotFoundError:
                 pass
-        for pth in (list_path, os.path.join(workdir, ass_name)):
+        for pth in (list_path, os.path.join(workdir, ass_name), os.path.join(workdir, promo_name)):
             try:
                 os.remove(pth)
             except FileNotFoundError:
@@ -938,6 +950,58 @@ def render_clip(src, out_path, start, end, ass_text, layout, workdir, fonts_dir=
     if not os.path.exists(out_path):
         raise RenderError("ffmpeg: нет файла")
     return out_path
+
+
+PROMO_OUTRO = 2.5  # секунд рекламной концовки
+PROMO_TEXT = {
+    "ru": {"badge": "Сделано в {site}", "q": "Хочешь такие видосы?",
+           "cta": "Залетай и не парься —\\Nмы всё сделаем за тебя"},
+    "uz": {"badge": "{site} da tayyorlangan", "q": "Shunday videolar kerakmi?",
+           "cta": "Kel, bosh qotirma —\\Nhammasini biz qilib beramiz"},
+}
+
+
+def promo_ass(promo, total, aspect="9:16"):
+    """Плашка на весь клип и концовка с призывом (после total, на застывшем последнем кадре)."""
+    out_w, out_h = frame_size(aspect)
+    k = out_w / 1080 if out_w < out_h else out_h / 1920 * 1.25
+    tx = PROMO_TEXT.get(promo.get("lang"), PROMO_TEXT["uz"])
+    site = _esc(promo.get("site") or "thereelsmart")
+    end = total + PROMO_OUTRO
+    vertical = out_h > out_w
+    # плашка: снизу по центру, выше подписи Instagram и ниже субтитров
+    badge_y = int(out_h * (0.24 if vertical else 0.06))
+    box = f"m 0 0 l {out_w} 0 l {out_w} {out_h} l 0 {out_h}"
+    ev = [
+        f"Dialogue: 5,{_ts(0)},{_ts(total)},Badge,,0,0,{badge_y},,{{\\fad(300,0)}}"
+        + tx["badge"].replace("{site}", site),
+        f"Dialogue: 6,{_ts(total)},{_ts(end)},Shade,,0,0,0,,{{\\an7\\pos(0,0)\\p1\\fad(250,0)}}{box}{{\\p0}}",
+        f"Dialogue: 7,{_ts(total + 0.1)},{_ts(end)},Q,,0,0,0,,"
+        f"{{\\an5\\pos({out_w // 2},{int(out_h * 0.40)})\\fad(200,0)\\fscx80\\fscy80\\t(0,200,\\fscx100\\fscy100)}}{tx['q']}",
+        f"Dialogue: 7,{_ts(total + 0.45)},{_ts(end)},Cta,,0,0,0,,"
+        f"{{\\an5\\pos({out_w // 2},{int(out_h * 0.51)})\\fad(200,0)}}{tx['cta']}",
+        f"Dialogue: 7,{_ts(total + 0.8)},{_ts(end)},Site,,0,0,0,,"
+        f"{{\\an5\\pos({out_w // 2},{int(out_h * 0.62)})\\fad(200,0)\\fscx85\\fscy85\\t(0,250,\\fscx100\\fscy100)}}{site}",
+    ]
+    m = int(out_w * 0.08)
+    return f"""[Script Info]
+ScriptType: v4.00+
+PlayResX: {out_w}
+PlayResY: {out_h}
+WrapStyle: 2
+ScaledBorderAndShadow: yes
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Badge,{FONT},{int(30 * k)},&H20FFFFFF,&H20FFFFFF,&H70000000,&H00000000,-1,0,0,0,100,100,0,0,3,{int(10 * k)},0,2,{m},{m},0,1
+Style: Shade,{FONT},10,&H30000000,&H30000000,&HFF000000,&HFF000000,0,0,0,0,100,100,0,0,1,0,0,7,0,0,0,1
+Style: Q,{FONT_BLACK},{int(84 * k)},&H0000E5FF,&H0000E5FF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,{int(5 * k)},0,5,{m},{m},0,1
+Style: Cta,{FONT},{int(58 * k)},&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,-1,0,0,0,100,100,0,0,1,{int(4 * k)},0,5,{m},{m},0,1
+Style: Site,{FONT_BLACK},{int(70 * k)},&H00000000,&H00000000,&H0000E5FF,&H00000000,-1,0,0,0,100,100,0,0,3,{int(22 * k)},0,5,{m},{m},0,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+""" + "\n".join(ev) + "\n"
 
 
 def emoji_pos(aspect, layout, src_w, src_h, style, size):
