@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -23,7 +24,7 @@ import storage
 from config import BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
 from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
-from pipeline import ai, director, instagram, render, source, transcribe
+from pipeline import ai, analysis, director, instagram, render, source, transcribe
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
@@ -144,9 +145,16 @@ def render_one(ctx: Ctx, c: dict, name: str):
         teaser = director.pick_teaser(words, start, end, details.get("teaser"))
     kws = {render._norm(x) for x in (c.get("keywords") or [])}
     emphasis = {i for i, w in enumerate(words) if start <= w["start"] < end and render._norm(w["word"]) in kws}
-    pieces, kept = render.plan_pieces(words, start, end, jumpcuts=o["jumpcuts"], fillers=o["fillers"],
-                                      deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"],
-                                      emphasis=emphasis, teaser=teaser)
+    # мало речи (спорт, экшен) — паузы не режем: «тишина» там и есть самое интересное
+    if analysis.speech_coverage(words, start, end) < 0.35:
+        o["jumpcuts"] = o["fillers"] = False
+        teaser = None
+    plan = dict(fillers=o["fillers"], deleted=deleted, zoom=o["zoom"], segments=ctx.tr["segments"],
+                emphasis=emphasis, teaser=teaser)
+    pieces, kept = render.plan_pieces(words, start, end, jumpcuts=o["jumpcuts"], **plan)
+    main_len = sum(p["b"] - p["a"] for p in pieces if not p.get("teaser"))
+    if o["jumpcuts"] and main_len < (end - start) * 0.4:  # джамп-каты съели слишком много — не режем паузы
+        pieces, kept = render.plan_pieces(words, start, end, jumpcuts=False, **plan)
     layout = ctx.layout
     if layout == "face":
         faces = render.detect_faces(ctx.src, start, end, ctx.info["width"], ctx.info["height"])
@@ -189,6 +197,23 @@ def render_one(ctx: Ctx, c: dict, name: str):
     thumb = render.thumbnail(out, os.path.join(ctx.work, f"{name}.jpg"), at=at)
     cover = render.cover(out, os.path.join(ctx.work, f"{name}_cover.jpg"), at=min(0.8, total / 4))
     return out, thumb, cover, start, end
+
+
+ACTION_RE = re.compile(r"удар|драк|бой|спарр|спорт|танц|трюк|гол\b|экшн|экшен|яркие момент|zarba|jang|sport|raqs|"
+                       r"fight|punch|dance|goal|stunt|action", re.I)
+STORY_RE = re.compile(r"стори|сторис|stories|story|storis|istoriya", re.I)
+
+
+def clip_lengths(length, prompt, duration, n):
+    """Длина клипов: из настройки, «для сторис» — коротко, а короткое видео делим так, чтобы хватило на n клипов."""
+    lo, hi = ai.LENGTHS.get(length, ai.LENGTHS["auto"])
+    if length == "auto" and STORY_RE.search(prompt or ""):
+        lo, hi = 8, 15  # сторис: короткие яркие куски
+    fit = duration / max(n, 1)
+    if fit < lo * 1.1:  # видео короткое — уменьшаем клипы, чтобы сделать столько, сколько просили
+        lo = max(5, int(fit * 0.6))
+        hi = max(lo + 3, int(fit * 0.95))
+    return lo, hi
 
 
 def _trim_source(src, a, b, work):
@@ -248,9 +273,7 @@ def process_job(job_id):
         kw = {"prompt": vocab} if vocab else {}
         tr = transcribe.transcribe(src, duration, work,
                                    on_progress=lambda p: set_status(job_id, "transcribing", 10 + 30 * p), **kw)
-        if not tr["words"]:
-            raise UserError("Не удалось распознать речь в видео")
-        tr["duration"] = duration
+        tr["duration"] = duration  # видео без речи (спорт, танцы) тоже режем — по экшену
         tpath = os.path.join(work, "transcript.json")
         with open(tpath, "w", encoding="utf-8") as f:
             json.dump(tr, f, ensure_ascii=False)
@@ -258,15 +281,22 @@ def process_job(job_id):
         set_status(job_id, "selecting", 45, language=tr["language"])
 
         # 3. Выбор моментов
-        lo, hi = ai.LENGTHS.get(params["clip_length"], ai.LENGTHS["auto"])
-        meta_lang = params["sub_lang"] if params["sub_lang"] in ("uz", "ru") else tr["language"]
+        n = params["clips_wanted"]
+        lo, hi = clip_lengths(params["clip_length"], params["prompt"], duration, n)
+        meta_lang = params["sub_lang"] if params["sub_lang"] in ("uz", "ru") else (tr["language"] or "ru")
+        tl = analysis.energy_timeline(src, duration)
+        coverage = analysis.speech_coverage(tr["words"], 0, duration)
         try:
-            raw = ai.select_clips(tr["segments"], params["prompt"], params["clips_wanted"], params["clip_length"],
-                                  duration, meta_lang)
+            raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
+                                  lohi=(lo, hi), timeline=analysis.timeline_text(tl))
         except ai.AIError as e:
             log.warning("AI select failed, fallback: %s", e)
-            raw = ai.fallback_clips(tr["segments"], params["clips_wanted"], params["clip_length"], duration)
-        clips = render.normalize_clips(raw, tr["words"], tr["segments"], duration, lo, hi, params["clips_wanted"])
+            raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
+        clips = render.normalize_clips(raw, tr["words"], tr["segments"], duration, lo, hi, n)
+        action_mode = coverage < 0.35 or bool(ACTION_RE.search(params["prompt"] or ""))
+        if len(clips) < n and action_mode:  # экшен: AI нашёл меньше, чем просили, — добираем самыми «живыми» местами
+            clips += analysis.fill_clips(tl, clips, n - len(clips), lo, hi, duration)
+            clips.sort(key=lambda c: -c["score"])
         if not clips:
             raise UserError("Не нашлось подходящих моментов. Попробуйте изменить запрос или длину клипов.")
 
@@ -275,6 +305,7 @@ def process_job(job_id):
         ctx = Ctx(src, info, tr, job, user, work)
         for i, c in enumerate(clips):
             out, thumb, cover, c["start"], c["end"] = render_one(ctx, c, f"clip_{i + 1}")
+            out_dur = round(source.probe(out)["duration"], 2)
             vkey, tkey, ckey = (f"jobs/{job_id}/clip_{i + 1}.mp4", f"jobs/{job_id}/clip_{i + 1}.jpg",
                                 f"jobs/{job_id}/clip_{i + 1}_cover.jpg")
             storage.put_file(out, vkey, "video/mp4")
@@ -283,7 +314,8 @@ def process_job(job_id):
             with Session() as s:
                 s.add(Clip(job_id=job_id, start=c["start"], end=c["end"], title=c["title"], caption=c["caption"],
                            hashtags=c["hashtags"], score=c["score"], video_key=vkey, thumb_key=tkey, cover_key=ckey,
-                           details=c.get("details") or {}, keywords=c.get("keywords") or []))
+                           details={**(c.get("details") or {}), "out_dur": out_dur},
+                           keywords=c.get("keywords") or []))
                 s.commit()
             set_status(job_id, "rendering", 50 + 50 * (i + 1) / len(clips))
             for p in (out, thumb, cover):
@@ -364,6 +396,7 @@ def rerender_clip(clip_id):
             if "title" in spec["edits"]:
                 clip.title = spec["edits"]["title"][:200]
             clip.render_status = "ready"
+            clip.details = {**(clip.details or {}), "out_dur": round(source.probe(out)["duration"], 2)}
             s.commit()
         for key in old:
             storage.delete(key)

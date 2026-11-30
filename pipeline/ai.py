@@ -66,22 +66,36 @@ SELECT_SYSTEM = (
 )
 
 
-def select_clips(segments, user_prompt, n, length, duration, out_lang):
-    lo, hi = LENGTHS.get(length, LENGTHS["auto"])
+def select_clips(segments, user_prompt, n, length, duration, out_lang, lohi=None, timeline=""):
+    lo, hi = lohi or LENGTHS.get(length, LENGTHS["auto"])
     lang = LANG_NAMES.get(out_lang, "the same language as the transcript")
-    prompt = f"""Transcript of a {duration / 60:.0f}-minute video, one line per segment: [start-end seconds] text.
+    action = ""
+    if timeline:
+        action = f"""
+Action timeline of the video (one digit per second, 0 = calm, 9 = maximum). "motion" is how much moves in the
+frame, "sound" is loudness (hits, shouts, laughter, music). Use it to find visual moments the transcript cannot
+show: punches, falls, tricks, dance moves, reactions, the climax of a scene. If the request is about visual
+action (fights, sport, dance, stunts, "яркие моменты", "удары") or there is little speech, choose clips mainly by
+peaks in this timeline; such clips may start and end at any second, a short calm second before the peak builds
+tension, and the peak should come in the first half of the clip.
+<timeline>
+{timeline}
+</timeline>
+"""
+    prompt = f"""Video length: {duration:.0f} seconds. Transcript, one line per segment: [start-end seconds] text.
 
 <transcript>
-{transcript_lines(segments)}
+{transcript_lines(segments) or "(almost no speech in this video)"}
 </transcript>
-
+{action}
 The creator's request (follow it; it may be in Uzbek or Russian):
 <request>
 {user_prompt.strip() or "Pick the most engaging, viral-worthy moments."}
 </request>
 
-Pick up to {n} clips. Each clip must be {lo}-{hi} seconds long, start at the start of a segment and end at the end of a segment,
-be understandable on its own, and not overlap other clips. Prefer clips whose first sentence works as a hook.
+Pick exactly {n} clips if the video allows it (fewer only if it is truly too short). Each clip must be {lo}-{hi}
+seconds long, be understandable on its own, and not overlap other clips. Speech clips start at the start of a
+segment and end at the end of a segment; prefer clips whose first sentence works as a hook.
 
 Score each clip 0-100 on four axes and give an overall "score" (how likely it is to go viral):
 - "hook": how strongly the first 3 seconds stop the scroll

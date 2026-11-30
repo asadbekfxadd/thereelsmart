@@ -96,8 +96,11 @@ def normalize_clips(raw, words, segments, duration, lo, hi, n):
     starts = sorted({round(w["start"], 3) for w in words}) or sorted({s["start"] for s in segments})
     ends = sorted({round(w["end"], 3) for w in words}) or sorted({s["end"] for s in segments})
 
-    def snap(t, arr):
-        return min(arr, key=lambda x: abs(x - t)) if arr else t
+    def snap(t, arr, tol=0.8):  # к границе слова прилипаем, только если она рядом (у «экшена» слов может не быть)
+        if not arr:
+            return t
+        best = min(arr, key=lambda x: abs(x - t))
+        return best if abs(best - t) <= tol else t
 
     out = []
     for c in raw:
@@ -109,7 +112,9 @@ def normalize_clips(raw, words, segments, duration, lo, hi, n):
         s, e = snap(s, starts), snap(e, ends)
         if e - s > hi * 1.25:  # слишком длинный — обрезаем по ближайшему концу слова
             e = max((x for x in ends if s + lo <= x <= s + hi), default=s + hi)
-        if e - s < max(5.0, lo * 0.6):
+        if e - s < lo * 0.6 and duration - s >= lo:  # AI дал слишком коротко — добираем до минимума
+            e = min(duration, s + lo)
+        if e - s < max(4.0, lo * 0.6):
             continue
         det = {}
         for k in ("hook", "flow", "value", "trend"):

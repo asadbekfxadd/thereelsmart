@@ -117,7 +117,9 @@ class Clip(Base):
 
     @property
     def duration(self):
-        return round(self.end - self.start, 1)
+        """Длина готового ролика (после вырезанных пауз и тизера), иначе — длина фрагмента."""
+        d = (self.details or {}).get("out_dur")
+        return round(float(d), 1) if d else round(self.end - self.start, 1)
 
     @property
     def full_caption(self):

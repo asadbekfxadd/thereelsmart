@@ -81,7 +81,7 @@ def fake_transcribe(src, duration, workdir, language=None, on_progress=None, pro
 
 
 
-def fake_select(segments, prompt, n, length, duration, out_lang):
+def fake_select(segments, prompt, n, length, duration, out_lang, **kw):
     CALLS["select"] += 1
     CALLS["last_prompt"] = prompt
     return [
@@ -111,7 +111,7 @@ worker.transcribe.transcribe = fake_transcribe
 def fake_drive(url, out):
     if "broken" in url:
         raise source.SourceError("Google Drive: файл недоступен.")
-    shutil.copyfile(VIDEO, out)
+    shutil.copyfile(ACTION_VIDEO if "Action" in url else VIDEO, out)
     return out
 
 
@@ -747,6 +747,47 @@ with models.Session() as s:
     check(all(t.hour == 15 and t.minute == 30 for t in times) and len({t.date() for t in times}) == len(times),
           f"по одному в день в 20:30 Ташкента {times}")
 check(any("📅" in d.get("text", "") for m, d, _ in TG), "в Telegram пришло «запланировано»")
+
+# ---- экшен без речи (спарринг): 5 клипов для сторис, паузы не режутся ----
+ACTION_VIDEO = os.path.join(tempfile.mkdtemp(), "fight.mp4")
+subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi", "-i", "color=c=0x223344:s=1280x720:r=30:d=68",
+                "-f", "lavfi", "-i", "testsrc2=s=400x400:r=30:d=68", "-f", "lavfi", "-i", "anoisesrc=d=68:c=pink:a=0.02",
+                "-f", "lavfi", "-i", "anoisesrc=d=68:c=white:a=0.9", "-filter_complex",
+                "[0:v][1:v]overlay=x='200+300*sin(t*9)':y=160:enable='between(mod(t,13),2,5)'[v];"
+                "[3:a]volume='if(between(mod(t,13),2,5),1,0)':eval=frame[hit];[2:a][hit]amix=inputs=2:normalize=0[a]",
+                "-map", "[v]", "-map", "[a]", "-c:v", "libx264", "-preset", "ultrafast", "-c:a", "aac", ACTION_VIDEO],
+               check=True)
+
+
+def fake_transcribe_sparse(src, duration, workdir, language=None, on_progress=None, prompt=None):
+    w = [{"word": "Абла", "start": 3.0, "end": 3.4}, {"word": "Хе-хе-хе", "start": 30.0, "end": 30.6}]
+    return {"language": "ru", "segments": [{"start": 3.0, "end": 3.4, "text": "Абла"},
+                                           {"start": 30.0, "end": 30.6, "text": "Хе-хе-хе"}], "words": w}
+
+
+def fake_select_two(segments, prompt, n, length, duration, out_lang, **kw):
+    CALLS["action_kw"] = kw
+    return [{"start": 36, "end": 37.5, "score": 38, "title": "Что тут вообще происходит?!", "caption": "x"},
+            {"start": 0, "end": 1.2, "score": 25, "title": "Начало", "caption": "y"}]
+
+
+worker.transcribe.transcribe, worker.ai.select_clips = fake_transcribe_sparse, fake_select_two
+r = postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.com/file/d/1ActionFight1/view",
+                    "clips_wanted": "5", "prompt": "сделай нарезки для сториса яркие моменты удары",
+                    "jumpcuts": "1", "fillers": "1", "zoom": "1", "teaser": "1"}, headers={"Accept": "application/json"})
+FJ = int(r.get_json()["redirect"].rsplit("/", 1)[1])
+run_worker()
+worker.transcribe.transcribe, worker.ai.select_clips = fake_transcribe, fake_select
+with models.Session() as s:
+    j = s.get(models.Job, FJ)
+    check(j.status == "done", f"видео почти без речи обработано ({j.error})")
+    check(len(j.clips) == 5, f"сделано столько клипов, сколько просили: {len(j.clips)}/5")
+    check("motion" in (CALLS.get("action_kw") or {}).get("timeline", ""), "AI получил шкалу движения и звука")
+    check(CALLS["action_kw"].get("lohi") == (8, 15), f"для сторис — короткие клипы {CALLS['action_kw'].get('lohi')}")
+    durs = [source.probe(os.path.join(STORE, c.video_key))["duration"] for c in j.clips]
+    check(all(d >= 7 for d in durs), f"клипы не съедены джамп-катами: {[round(d, 1) for d in durs]}")
+    check(all(abs(d - (c.end - c.start)) < 1.5 for d, c in zip(durs, j.clips)),
+          "длина видео совпадает с длиной на карточке")
 
 # ---- миграция: недостающая колонка добавляется сама ----
 with models.engine.begin() as conn:
