@@ -141,6 +141,23 @@ class InstagramAccount(Base):
     user: Mapped[User] = relationship(back_populates="instagram")
 
 
+class Watch(Base):
+    """Автопилот: слежение за YouTube-каналом — каждое новое видео само нарезается (и планируется в Instagram)."""
+    __tablename__ = "watches"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), index=True)
+    url: Mapped[str] = mapped_column(Text, default="")
+    channel_id: Mapped[str] = mapped_column(String(32), default="", index=True)
+    title: Mapped[str] = mapped_column(String(200), default="")
+    settings: Mapped[dict] = mapped_column(JSON, default=dict)   # prompt, clips_wanted, clip_length, sub_lang, ...
+    seen: Mapped[list] = mapped_column(JSON, default=list)       # id видео, которые уже видели (последние 60)
+    active: Mapped[bool] = mapped_column(Boolean, default=True)
+    jobs_made: Mapped[int] = mapped_column(Integer, default=0)
+    error: Mapped[str] = mapped_column(Text, default="")
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow)
+
+
 class Post(Base):
     """Публикация клипа в Instagram (сразу или по расписанию)."""
     __tablename__ = "posts"

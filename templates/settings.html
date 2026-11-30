@@ -1,5 +1,17 @@
 {% extends "base.html" %}
 {% from "_macros.html" import style_preview, aspect_icon with context %}
+{% macro watch_fields(st) -%}
+  <div class="field"><label>{{ t('watch_prompt') }}</label>
+    <input name="prompt" type="text" value="{{ st.get('prompt', '') }}" placeholder="{{ t('watch_prompt_ph') }}"></div>
+  <div class="grid3" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px">
+    <div class="field"><label>{{ t('clips_wanted') }}</label><select name="clips_wanted">{% for n in [3,5,7,10] %}<option value="{{ n }}" {{ 'selected' if n == (st.get('clips_wanted') or 5) }}>{{ n }}</option>{% endfor %}</select></div>
+    <div class="field"><label>{{ t('clip_length') }}</label><select name="clip_length">{% for v in ['auto','short','medium','long'] %}<option value="{{ v }}" {{ 'selected' if v == st.get('clip_length') }}>{{ t('len_' ~ v) }}</option>{% endfor %}</select></div>
+    <div class="field"><label>{{ t('sub_lang') }}</label><select name="sub_lang">{% for v in ['orig','uz','ru'] %}<option value="{{ v }}" {{ 'selected' if v == st.get('sub_lang') }}>{{ t('sub_' ~ v) }}</option>{% endfor %}</select></div>
+    <div class="field"><label>{{ t('watch_style') }}</label><select name="caption_style">{% for v in styles %}<option value="{{ v }}" {{ 'selected' if v == (st.get('caption_style') or bk.get('style')) }}>{{ t('style_' ~ v) }}</option>{% endfor %}</select></div>
+  </div>
+  {% if ig %}<label class="row small" style="gap:8px;margin:6px 0 12px"><input type="checkbox" name="autopost" value="1" {{ 'checked' if st.get('autopost') }}> {{ t('watch_autopost') }}</label>
+  {% else %}<p class="muted small">{{ t('watch_no_ig') }}</p>{% endif %}
+{%- endmacro %}
 {% block title %}{{ t('settings_title') }} — {{ brand }}{% endblock %}
 {% block content %}
 <section class="page"><div class="wrap" style="max-width:860px">
@@ -41,6 +53,41 @@
       <p class="muted">{{ t('tg_not_configured') }}</p>
     {% endif %}
   </div>
+
+  {% if youtube_enabled %}
+  <div class="panel" id="watch" style="margin-bottom:20px">
+    <h3>{{ t('watch_title') }} <span class="badge">AI</span></h3>
+    <p class="muted small">{{ t('watch_d') }}</p>
+    {% for w in watches %}{% set st = w.settings or {} %}
+    <details class="watch-item" style="border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin:10px 0">
+      <summary style="cursor:pointer;display:flex;gap:10px;align-items:center;flex-wrap:wrap">
+        <b>{{ w.title }}</b>
+        <span class="badge" style="{{ '' if w.active else 'opacity:.5' }}">{{ t('watch_on') if w.active else t('watch_off') }}</span>
+        <span class="muted small">{{ t('watch_made', n=w.jobs_made or 0) }}{% if w.checked_at %} · {{ t('watch_checked') }} {{ local(w.checked_at) }}{% endif %}</span>
+        {% if w.error %}<span class="small" style="color:#c0392b">{{ t(w.error) }}</span>{% endif %}
+      </summary>
+      <form method="post" action="{{ url_for('watch_update', watch_id=w.id) }}" style="margin-top:12px">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        {{ watch_fields(st) }}
+        <div class="row" style="gap:8px;flex-wrap:wrap">
+          <button class="btn small">{{ t('save') }}</button>
+          <button class="btn ghost small" name="action" value="toggle">{{ t('watch_pause') if w.active else t('watch_resume') }}</button>
+          <button class="btn ghost small" name="action" value="delete" onclick="return confirm('{{ t('watch_delete_q') }}')">{{ t('delete') }}</button>
+        </div>
+      </form>
+    </details>
+    {% endfor %}
+    {% if watches|length < watch_limit %}
+    <form method="post" action="{{ url_for('watch_add') }}" style="margin-top:14px;border-top:1px solid var(--line);padding-top:14px">
+      <input type="hidden" name="csrf" value="{{ csrf }}">
+      <div class="field"><label for="w-url">{{ t('watch_url') }}</label>
+        <input id="w-url" name="url" type="text" required placeholder="https://www.youtube.com/@channel"></div>
+      {{ watch_fields({}) }}
+      <button class="btn">{{ t('watch_add') }}</button>
+    </form>
+    {% else %}<p class="muted small">{{ t('err_watch_limit', n=watch_limit) }}</p>{% endif %}
+  </div>
+  {% endif %}
 
   <form class="panel" id="brand" style="margin-bottom:20px" method="post" action="{{ url_for('settings_brand') }}" enctype="multipart/form-data">
     <input type="hidden" name="csrf" value="{{ csrf }}">

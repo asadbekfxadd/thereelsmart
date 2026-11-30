@@ -22,8 +22,8 @@ import notify
 import payments
 import storage
 from i18n import t as _t
-from models import Clip, InstagramAccount, Job, Order, Post, Session, User, init_db, new_ref_code, stats, utcnow
-from pipeline import ai, instagram, render
+from models import Clip, InstagramAccount, Job, Order, Post, Session, User, Watch, init_db, new_ref_code, stats, utcnow
+from pipeline import ai, instagram, render, youtube_watch
 from pipeline.render import ASPECTS, STYLE_ORDER, STYLES
 from pipeline.source import drive_file_id, youtube_id
 
@@ -849,10 +849,68 @@ def clip_ai(clip_id):
 @login_required
 def settings():
     _ensure_ref()
+    watches = g.db.scalars(select(Watch).where(Watch.user_id == g.user.id).order_by(Watch.id)).all()
     return render_template("settings.html", ig=g.user.instagram, ig_ready=instagram.configured(),
+                           watches=watches, watch_limit=_watch_limit(),
                            bk=g.user.brand or {}, tg_ready=notify.bot_enabled(),
                            ref_link=f"{config.BASE_URL}{url_for('referral', code=g.user.ref_code)}",
                            ref_count=g.db.scalar(select(func.count(User.id)).where(User.referred_by == g.user.id)))
+
+
+# ===== Автопилот YouTube =====
+def _watch_limit():
+    return int(os.getenv("WATCH_LIMIT_PAID", "5")) if (g.user.plan_active or is_admin()) else int(
+        os.getenv("WATCH_LIMIT_FREE", "1"))
+
+
+def _watch_settings(f):
+    pick = lambda name, allowed, default: f.get(name) if f.get(name) in allowed else default  # noqa: E731
+    return {"prompt": (f.get("prompt") or "")[:1000],
+            "clips_wanted": max(1, min(10, int(f.get("clips_wanted") or 5))),
+            "clip_length": pick("clip_length", ("auto", "short", "medium", "long"), "auto"),
+            "sub_lang": pick("sub_lang", ("orig", "uz", "ru"), "orig"),
+            "caption_style": pick("caption_style", tuple(STYLES), (g.user.brand or {}).get("style") or "karaoke"),
+            "autopost": f.get("autopost") in ("1", "on") and bool(g.user.instagram)}
+
+
+@app.post("/watches")
+@login_required
+def watch_add():
+    f = request.form
+    have = g.db.scalar(select(func.count(Watch.id)).where(Watch.user_id == g.user.id))
+    if have >= _watch_limit():
+        flash(t("err_watch_limit", n=_watch_limit()), "error")
+        return redirect(url_for("settings") + "#watch")
+    try:
+        cid, title = youtube_watch.resolve(f.get("url") or "")
+    except youtube_watch.WatchError as e:
+        flash(t(str(e)), "error")
+        return redirect(url_for("settings") + "#watch")
+    if g.db.scalar(select(Watch).where(Watch.user_id == g.user.id, Watch.channel_id == cid)):
+        flash(t("err_watch_dup"), "error")
+        return redirect(url_for("settings") + "#watch")
+    g.db.add(Watch(user_id=g.user.id, url=(f.get("url") or "").strip()[:500], channel_id=cid,
+                   title=(title or cid)[:200], settings=_watch_settings(f)))
+    g.db.commit()
+    flash(t("watch_added", title=title or cid), "ok")
+    return redirect(url_for("settings") + "#watch")
+
+
+@app.post("/watches/<int:watch_id>")
+@login_required
+def watch_update(watch_id):
+    w = g.db.get(Watch, watch_id)
+    if not w or w.user_id != g.user.id:
+        abort(404)
+    action = request.form.get("action")
+    if action == "delete":
+        g.db.delete(w)
+    elif action == "toggle":
+        w.active = not w.active
+    else:
+        w.settings = _watch_settings(request.form)
+    g.db.commit()
+    return redirect(url_for("settings") + "#watch")
 
 
 @app.post("/settings/brand")

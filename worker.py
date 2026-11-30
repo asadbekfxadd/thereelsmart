@@ -23,8 +23,8 @@ import notify
 import storage
 from config import ADMIN_EMAILS, BASE_URL, KEEP_SOURCE_HOURS, MAX_SOURCE_MINUTES, WORK_DIR
 from i18n import t
-from models import Clip, InstagramAccount, Job, Post, Session, User, init_db, utcnow
-from pipeline import ai, analysis, director, instagram, render, source, tracking, transcribe, vision
+from models import Clip, InstagramAccount, Job, Post, Session, User, Watch, init_db, utcnow
+from pipeline import ai, analysis, director, instagram, render, source, tracking, transcribe, vision, youtube_watch
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("worker")
@@ -735,14 +735,78 @@ def refresh_tokens():
         s.commit()
 
 
+# ===== Автопилот YouTube =====
+WATCH_OPTS = {"teaser": True, "replay": True, "sfx": True, "emoji": True, "color": True, "jumpcuts": True,
+              "fillers": True, "zoom": True, "audio": True, "progress": False, "music": False, "hook": "full"}
+WATCH_MAX_NEW = 2          # сколько новых видео одного канала ставим в работу за одну проверку
+WATCH_MIN_AGE = 15 * 60    # даём YouTube обработать свежее видео (и пропускаем ещё не начавшиеся премьеры)
+
+
+def job_from_watch(w, user, video):
+    """Задача нарезки для нового видео канала — с настройками автопилота и бренд-кита клиента."""
+    st, b = w.settings or {}, user.brand or {}
+    opts = {**WATCH_OPTS, "brand": bool(b.get("logo_key") or b.get("handle")),
+            "autopost": bool(st.get("autopost")) and user.instagram is not None, "watch_id": w.id}
+    return Job(user_id=user.id, source_type="youtube", source_url=video["url"].replace("/shorts/", "/watch?v="),
+               source_name=(video["title"] or "YouTube")[:255], prompt=(st.get("prompt") or "")[:2000],
+               clips_wanted=int(st.get("clips_wanted") or 5), clip_length=st.get("clip_length") or "auto",
+               sub_lang=st.get("sub_lang") or "orig", layout=b.get("layout") or "face",
+               aspect=b.get("aspect") or "9:16", caption_style=st.get("caption_style") or b.get("style") or "karaoke",
+               options=opts)
+
+
+def check_watches():
+    now = utcnow()
+    with Session() as s:
+        watches = s.scalars(select(Watch).where(Watch.active.is_(True)).order_by(Watch.checked_at.asc().nullsfirst())
+                            .limit(300)).all()
+        for w in watches:
+            try:
+                feed = youtube_watch.fetch_feed(w.channel_id)
+                w.error = ""
+            except youtube_watch.WatchError as e:
+                w.checked_at, w.error = now, str(e)
+                s.commit()
+                continue
+            seen = list(w.seen or [])
+            first = w.checked_at is None and not seen
+            w.checked_at = now
+            if first:  # старые видео не трогаем — автопилот работает с новыми
+                w.seen = [v["id"] for v in feed["videos"]][-60:]
+                s.commit()
+                continue
+            fresh = [v for v in reversed(feed["videos"]) if v["id"] not in seen and not v["is_short"]
+                     and (not v["published"] or v["published"] >= w.created_at - timedelta(hours=1))]
+            ready = [v for v in fresh if not v["published"] or (now - v["published"]).total_seconds() >= WATCH_MIN_AGE]
+            user = s.get(User, w.user_id)
+            for v in ready[:WATCH_MAX_NEW]:
+                seen.append(v["id"])
+                if not user or user.is_blocked:
+                    continue
+                if user.minutes_left < 1:
+                    _tell_user(user.id, "tg_watch_no_minutes", title=v["title"][:80], url=f"{BASE_URL}/pricing")
+                    continue
+                job = job_from_watch(w, user, v)
+                s.add(job)
+                s.flush()
+                w.jobs_made = (w.jobs_made or 0) + 1
+                log.info("watch %s: new video %s -> job %s", w.id, v["id"], job.id)
+                _tell_user(user.id, "tg_watch_new", title=v["title"][:80], url=f"{BASE_URL}/jobs/{job.id}")
+            # короткие ролики канала помечаем как просмотренные, чтобы не проверять их снова
+            seen += [v["id"] for v in feed["videos"] if v["is_short"] and v["id"] not in seen]
+            w.seen = list(dict.fromkeys(seen))[-60:]
+            s.commit()
+
+
 def main():
     init_db()
     requeue_stale()
     log.info("worker started")
-    last = {"posts": 0.0, "tokens": 0.0, "insights": 0.0, "cleanup": 0.0}
-    every = {"posts": 20, "tokens": 6 * 3600, "insights": 1800, "cleanup": 3600}
+    last = {"posts": 0.0, "tokens": 0.0, "insights": 0.0, "cleanup": 0.0, "watches": 0.0}
+    every = {"posts": 20, "tokens": 6 * 3600, "insights": 1800, "cleanup": 3600,
+             "watches": int(os.getenv("WATCH_EVERY_SEC", "900"))}
     tasks = {"posts": process_posts, "tokens": refresh_tokens, "insights": refresh_insights,
-             "cleanup": cleanup_sources}
+             "cleanup": cleanup_sources, "watches": check_watches}
     while True:
         try:
             for name, fn in tasks.items():
