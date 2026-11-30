@@ -39,6 +39,33 @@ app.config.update(SESSION_COOKIE_HTTPONLY=True, SESSION_COOKIE_SAMESITE="Lax",
                   PERMANENT_SESSION_LIFETIME=60 * 60 * 24 * 30)
 app.register_blueprint(payments.bp)
 init_db()
+
+
+def _reset_admin_password():
+    """Аварийный сброс пароля админа: задай ADMIN_RESET_PASSWORD на Railway, задеплой, войди и удали переменную."""
+    new_pw = os.getenv("ADMIN_RESET_PASSWORD", "")
+    if len(new_pw) < 8 or not config.ADMIN_EMAILS:
+        return
+    db = Session()
+    try:
+        for email in config.ADMIN_EMAILS:
+            user = db.scalar(select(User).where(func.lower(User.email) == email))
+            if user:
+                user.password_hash = generate_password_hash(new_pw)
+                user.is_blocked = False
+            else:
+                db.add(User(email=email, password_hash=generate_password_hash(new_pw), name="Admin",
+                            ref_code=new_ref_code(), brand={}))
+        db.commit()
+        app.logger.warning("ADMIN_RESET_PASSWORD применён — удали переменную после входа")
+    except Exception as e:  # noqa: BLE001
+        db.rollback()
+        app.logger.error("admin reset: %s", e)
+    finally:
+        db.close()
+
+
+_reset_admin_password()
 notify.setup_webhook()
 try:
     _pub = os.getenv("RAILWAY_PUBLIC_DOMAIN")
