@@ -39,6 +39,34 @@ def send_user(chat_id, text):
     _call("sendMessage", chat_id=chat_id, text=text, parse_mode="HTML", disable_web_page_preview="true")
 
 
+TG_MAX_DOWNLOAD = 20 * 1024 * 1024   # Bot API отдаёт ботам файлы до 20 МБ
+TG_MAX_UPLOAD = 49 * 1024 * 1024     # и принимает от них до 50 МБ
+
+
+def download_file(file_id: str, out_path: str) -> str:
+    """Файл, который клиент прислал боту, → на диск (getFile + скачивание)."""
+    res = _call("getFile", file_id=file_id) or {}
+    fp = (res.get("result") or {}).get("file_path")
+    if not fp:
+        raise RuntimeError((res or {}).get("description") or "Telegram: файл недоступен (больше 20 МБ?)")
+    with requests.get(f"https://api.telegram.org/file/bot{ADMIN_TG_BOT_TOKEN}/{fp}", stream=True, timeout=300) as r:
+        r.raise_for_status()
+        with open(out_path, "wb") as f:
+            for chunk in r.iter_content(1024 * 1024):
+                f.write(chunk)
+    return out_path
+
+
+def send_video(chat_id, path, caption=""):
+    """Готовый клип прямо в чат клиенту (если влезает в лимит Telegram)."""
+    import os
+    if not API or os.path.getsize(path) > TG_MAX_UPLOAD:
+        return None
+    with open(path, "rb") as f:
+        return _call("sendVideo", files={"video": ("clip.mp4", f, "video/mp4")}, chat_id=chat_id,
+                     caption=caption[:1000], supports_streaming="true")
+
+
 def webhook_secret() -> str:
     return hmac.new(SECRET_KEY.encode(), b"tg-webhook", hashlib.sha256).hexdigest()[:48]
 

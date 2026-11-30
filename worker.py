@@ -379,6 +379,11 @@ def process_job(job_id):
             source.download_drive(params["source_url"], src)
         elif params["source_type"] == "youtube":
             source.download_youtube(params["source_url"], src)
+        elif params["source_type"] == "telegram":
+            try:
+                notify.download_file(params["source_url"], src)
+            except Exception as e:  # noqa: BLE001
+                raise UserError(f"Telegram: {str(e)[:150]}") from e
         info = source.probe(src)
         job_log(job_id, lang_ui, "lg_source", w=info["width"], h=info["height"], d=int(info["duration"]))
         trimmed = False
@@ -439,7 +444,7 @@ def process_job(job_id):
             try:
                 raw = ai.select_clips(tr["segments"], params["prompt"], n, params["clip_length"], duration, meta_lang,
                                       lohi=(lo, hi), timeline=analysis.timeline_text(tl), genre=opts.get("genre"),
-                                      series=bool(opts.get("series")))
+                                      series=bool(opts.get("series")), learnings=audience_learnings(params["user_id"]))
             except Exception as e:  # noqa: BLE001 — AI подвёл: режем по речи/движению, а не роняем задачу
                 log.warning("AI select failed, fallback: %s", e)
                 raw = ai.fallback_clips(tr["segments"], n, params["clip_length"], duration) if coverage > 0.3 else []
@@ -496,6 +501,8 @@ def process_job(job_id):
         log.info("job %s done: %s clips", job_id, len(clips))
         n_auto = auto_schedule(job_id) if opts.get("autopost") else 0
         _tell_user(params["user_id"], "tg_job_done", n=len(clips), url=f"{BASE_URL}/jobs/{job_id}")
+        if opts.get("from_tg"):
+            send_clips_to_tg(job_id)
         if n_auto:
             _tell_user(params["user_id"], "tg_autoposted", n=n_auto, url=f"{BASE_URL}/calendar")
     except Exception as e:
@@ -657,6 +664,26 @@ def _tell_user(user_id, key, **kw):
             return
         chat, lang = u.tg_chat_id, u.lang
     notify.send_user(chat, t(key, lang, **kw))
+
+
+def send_clips_to_tg(job_id, limit=5):
+    """Клиент прислал видео боту — лучшие клипы присылаем обратно прямо в чат."""
+    with Session() as s:
+        job = s.get(Job, job_id)
+        user = s.get(User, job.user_id)
+        chat = user.tg_chat_id if user else ""
+        clips = [(c.video_key, f"{c.title}\n\n{c.full_caption}".strip()) for c in job.clips[:limit]]
+    if not chat or not notify.bot_enabled():
+        return
+    tmp = tempfile.mkdtemp(prefix=f"tg{job_id}_", dir=_workdir())
+    try:
+        for i, (key, cap) in enumerate(clips, 1):
+            try:
+                notify.send_video(chat, storage.get_file(key, os.path.join(tmp, f"{i}.mp4")), cap)
+            except Exception as e:  # noqa: BLE001
+                log.info("tg clip %s: %s", key, e)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
 
 
 # ===== Публикации в Instagram =====
@@ -834,6 +861,27 @@ def refresh_tokens():
 SERIES_LABEL = {"ru": ("Часть {i}", "Продолжение — в части {j} 👉 в профиле"),
                 "uz": ("{i}-qism", "Davomi — {j}-qismda 👉 profilda"),
                 "en": ("Part {i}", "Part {j} is on my profile 👉")}
+
+
+def audience_learnings(user_id, min_posts=4):
+    """Что заходит аудитории клиента: заголовки лучших и худших опубликованных клипов по просмотрам."""
+    with Session() as s:
+        rows = s.execute(select(Clip.title, Clip.score, Post.insights, Post.platform).join(Post, Post.clip_id == Clip.id)
+                         .where(Post.user_id == user_id, Post.status == "published")
+                         .order_by(Post.id.desc()).limit(80)).all()
+    seen, items = set(), []
+    for title, score, ins, pf in rows:
+        views = int((ins or {}).get("views") or (ins or {}).get("reach") or 0)
+        if not title or not views or title in seen:
+            continue
+        seen.add(title)
+        items.append((views, title, pf))
+    if len(items) < min_posts:
+        return ""
+    items.sort(reverse=True)
+    k = max(2, min(5, len(items) // 3))
+    fmt = lambda xs: "\n".join(f"- «{t[:90]}» ({v} views, {pf})" for v, t, pf in xs)  # noqa: E731
+    return f"Top clips:\n{fmt(items[:k])}\nWeakest clips:\n{fmt(items[-k:])}"
 
 
 def label_series(clips, lang):

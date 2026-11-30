@@ -191,6 +191,18 @@ with Session() as s:
     ap = s.get(User, uid).brand["autopost"]
     check(ap.get("youtube") is True and ap.get("tiktok") is False, "выбор площадок для автоплана")
 
+# AI учится на статистике: лучшие/худшие заголовки попадают в запрос
+with Session() as s:
+    for i, v in enumerate([5000, 300, 12000, 800, 150]):
+        cl = Clip(job_id=jid, start=0, end=10, title=f"Sarlavha {i}", caption="c", score=70, video_key="k")
+        s.add(cl)
+        s.flush()
+        s.add(Post(user_id=uid, clip_id=cl.id, platform="instagram", status="published", insights={"views": v}))
+    s.commit()
+L = worker.audience_learnings(uid)
+check("Top clips" in L and L.index("Sarlavha 2") < L.index("Sarlavha 0") and "Sarlavha 4" in L.split("Weakest")[1],
+      "AI получает лучшие и худшие заголовки аудитории")
+
 client.post("/disconnect/tiktok", data={"csrf": csrf()})
 check(Session().query(SocialAccount).filter_by(platform="tiktok").count() == 0, "TikTok отключён")
 

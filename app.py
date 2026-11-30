@@ -1184,6 +1184,73 @@ def pay_card_receipt(order_id):
     return redirect(url_for("pay_return", order_id=order.id))
 
 
+URL_RE = re.compile(r"https?://\S+")
+
+
+def _job_defaults(user, prompt=""):
+    """Задача с настройками бренд-кита клиента — для бота и автоматизаций."""
+    b = user.brand or {}
+    opts = {"teaser": True, "replay": True, "sfx": True, "emoji": True, "color": True, "jumpcuts": True,
+            "fillers": True, "zoom": True, "audio": True, "progress": False, "music": False, "hook": "full",
+            "brand": bool(b.get("logo_key") or b.get("handle")),
+            "autopost": bool((b.get("autopost") or {}).get("on")) and user.can_publish}
+    return Job(user_id=user.id, prompt=prompt[:2000], clips_wanted=5, clip_length="auto", sub_lang="orig",
+               layout=b.get("layout") or "face", aspect=b.get("aspect") or "9:16",
+               caption_style=b.get("style") or "karaoke", options=opts)
+
+
+def _tg_intake(msg):
+    """Бот-монтажёр: клиент кидает видео или ссылку (YouTube / Google Drive) — получает клипы обратно в чат.
+    Подпись к видео или текст рядом со ссылкой = что нарезать."""
+    chat_id = str((msg.get("chat") or {}).get("id") or "")
+    if not chat_id:
+        return
+    u = g.db.scalar(select(User).where(User.tg_chat_id == chat_id))
+    text = (msg.get("text") or msg.get("caption") or "").strip()
+    if not u:
+        notify.send_user(chat_id, _t("tg_hello", "ru") + "\n\n" + _t("tg_hello", "uz") + f"\n{config.BASE_URL}")
+        return
+    lang = u.lang or "uz"
+    if text.startswith("/"):
+        cmd = text.split()[0].lower()
+        if cmd in ("/status", "/jobs"):
+            jobs = g.db.scalars(select(Job).where(Job.user_id == u.id).order_by(Job.id.desc()).limit(5)).all()
+            lines = [f"#{j.id} · {_t('st_' + j.status, lang)} · {j.source_name or ''}"[:120] for j in jobs]
+            notify.send_user(chat_id, "\n".join(lines) or _t("tg_no_jobs", lang))
+        else:
+            notify.send_user(chat_id, _t("tg_help", lang, minutes=int(u.minutes_left)))
+        return
+    media = msg.get("video") or msg.get("document") or msg.get("video_note")
+    if media and msg.get("document") and not (media.get("mime_type") or "").startswith("video/"):
+        media = None
+    link = next((m for m in URL_RE.findall(text) if youtube_id(m) or drive_file_id(m)), "")
+    if not media and not link:
+        notify.send_user(chat_id, _t("tg_help", lang, minutes=int(u.minutes_left)))
+        return
+    if u.minutes_left < 1:
+        notify.send_user(chat_id, _t("tg_no_minutes", lang, url=f"{config.BASE_URL}/pricing"))
+        return
+    prompt = URL_RE.sub("", text).strip()
+    job = _job_defaults(u, prompt)
+    job.options = {**job.options, "from_tg": True}
+    if media:
+        if (media.get("file_size") or 0) > notify.TG_MAX_DOWNLOAD:
+            notify.send_user(chat_id, _t("tg_too_big", lang, url=f"{config.BASE_URL}/new"))
+            return
+        job.source_type, job.source_url = "telegram", media["file_id"]
+        job.source_name = (media.get("file_name") or "Telegram video")[:255]
+    elif youtube_id(link):
+        if not YOUTUBE_ENABLED:
+            notify.send_user(chat_id, _t("tg_yt_off", lang))
+            return
+        job.source_type, job.source_url, job.source_name = "youtube", link, "YouTube"
+    else:
+        job.source_type, job.source_url, job.source_name = "drive", link, "Google Drive"
+    g.db.add(job)
+    g.db.commit()
+    notify.send_user(chat_id, _t("tg_accepted", lang, url=f"{config.BASE_URL}/jobs/{job.id}"))
+
+
 @app.post("/tg/webhook")
 def tg_webhook():
     """Нажатие «Подтвердить» / «Отклонить» под чеком в Telegram."""
@@ -1208,6 +1275,8 @@ def tg_webhook():
         return "ok"
     cq = upd.get("callback_query")
     if not cq:
+        if msg_in:
+            _tg_intake(msg_in)
         return "ok"
     if str(cq.get("from", {}).get("id")) not in config.ADMIN_TG_CHAT_IDS:
         notify.answer_callback(cq["id"], "Нет доступа")

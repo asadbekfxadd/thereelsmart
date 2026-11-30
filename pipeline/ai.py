@@ -221,7 +221,7 @@ GENRES = {
 
 
 def select_clips(segments, user_prompt, n, length, duration, out_lang, lohi=None, timeline="", genre=None,
-                 series=False):
+                 series=False, learnings=""):
     lo, hi = lohi or LENGTHS.get(length, LENGTHS["auto"])
     lang = LANG_NAMES.get(out_lang, "the same language as the transcript")
     action = ""
@@ -237,6 +237,18 @@ tension, and the peak should come in the first half of the clip.
 {timeline}
 </timeline>
 """
+    extra = []
+    if genre in GENRES:
+        extra.append(f"Editing genre — {GENRES[genre]}")
+    if learnings:
+        extra.append("What already worked for THIS creator's audience (real stats of their published clips) — lean "
+                     "towards topics and hook styles like the winners, avoid what flopped:\n" + learnings)
+    if series:
+        extra.append("SERIES MODE: the clips are consecutive parts (part 1, 2, 3…) of one continuous story or topic, "
+                     "in the order they happen in the video. Part 1 hooks hard; every part except the last ends on an "
+                     "open question or cliffhanger so viewers go to the next part; titles must not contain part "
+                     "numbers (they are added later).")
+    extra = "\n\n".join(extra)
     prompt = f"""Video length: {duration:.0f} seconds. Transcript, one line per segment: [start-end seconds] text.
 
 <transcript>
@@ -248,10 +260,7 @@ The creator's request (follow it; it may be in Uzbek or Russian):
 {user_prompt.strip() or "Pick the most engaging, viral-worthy moments."}
 </request>
 
-{f"Editing genre — {GENRES[genre]}" if genre in GENRES else ""}
-{"SERIES MODE: the clips are consecutive parts (part 1, 2, 3…) of one continuous story or topic, in the order "
- "they happen in the video. Part 1 hooks hard; every part except the last ends on an open question or cliffhanger "
- "so viewers go to the next part; titles must not contain part numbers (they are added later)." if series else ""}
+{extra}
 Pick exactly {n} clips if the video allows it (fewer only if it is truly too short). Each clip must be {lo}-{hi}
 seconds long, be understandable on its own, and not overlap other clips. Speech clips start at the start of a
 segment and end at the end of a segment; prefer clips whose first sentence works as a hook.
