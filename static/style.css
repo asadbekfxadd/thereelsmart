@@ -572,10 +572,10 @@ input[type=file], audio, video, img, select, textarea, input { max-width: 100%; 
 .orb.sm { width: 96px; height: 96px; }
 .orb-wrap { position: relative; width: 240px; height: 240px; margin: 0 auto 10px; display: grid; place-items: center; }
 .orb-wrap .orb { position: absolute; inset: 0; }
-.orb-pct { position: relative; font: 800 1.6rem/1 var(--display); color: var(--ink); background: rgba(255,255,255,.82);
-  border-radius: 99px; padding: 8px 14px; box-shadow: 0 6px 20px -10px rgba(20,33,61,.4); }
+.orb-pct { position: relative; font: 600 1.9rem/1 -apple-system, "SF Pro Display", var(--body); letter-spacing: -0.02em;
+  color: var(--ink); text-shadow: 0 0 18px #fff, 0 0 8px #fff; }
 .progress-panel { text-align: left; }
 .upl { position: relative; width: 160px; height: 160px; margin: 6px auto 4px; display: grid; place-items: center; }
 .upl .orb { position: absolute; inset: 0; width: 160px; height: 160px; }
-.upl b { position: relative; font: 800 1.15rem/1 var(--display); background: rgba(255,255,255,.85); border-radius: 99px; padding: 6px 10px; }
+.upl b { position: relative; font: 600 1.3rem/1 -apple-system, "SF Pro Display", var(--body); text-shadow: 0 0 12px #fff, 0 0 6px #fff; }
 @media (max-width: 520px) { .orb-wrap, .orb-wrap .orb { width: 200px; height: 200px; } }
