@@ -14,6 +14,7 @@ import tempfile
 import time
 import traceback
 from datetime import timedelta
+from zoneinfo import ZoneInfo
 
 from sqlalchemy import select, update
 
@@ -274,7 +275,10 @@ def process_job(job_id):
             storage.delete(params["source_key"])  # исходник больше не нужен — не платим за хранение
         set_status(job_id, "done", 100, finished_at=utcnow(), source_store_key=keep_key)
         log.info("job %s done: %s clips", job_id, len(clips))
+        n_auto = auto_schedule(job_id) if opts.get("autopost") else 0
         _tell_user(params["user_id"], "tg_job_done", n=len(clips), url=f"{BASE_URL}/jobs/{job_id}")
+        if n_auto:
+            _tell_user(params["user_id"], "tg_autoposted", n=n_auto, url=f"{BASE_URL}/calendar")
     except Exception as e:
         known = (UserError, source.SourceError, transcribe.TranscribeError, ai.AIError, render.RenderError)
         msg = str(e) if isinstance(e, known) else "Внутренняя ошибка. Мы уже разбираемся."
@@ -346,6 +350,49 @@ def rerender_clip(clip_id):
             s.commit()
     finally:
         shutil.rmtree(work, ignore_errors=True)
+
+
+TZ = ZoneInfo("Asia/Tashkent")
+UTC = ZoneInfo("UTC")
+
+
+def next_slots(n, hhmm, every, after_utc=None, now_utc=None):
+    """n времён публикации (UTC, naive): каждый `every`-й день в hhmm по Ташкенту,
+    не раньше чем через 30 минут и не раньше дня после последнего запланированного поста."""
+    try:
+        hh, mm = (int(x) for x in (hhmm or "19:00").split(":"))
+    except ValueError:
+        hh, mm = 19, 0
+    now = (now_utc or utcnow()).replace(tzinfo=UTC).astimezone(TZ)
+    first = now.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if first < now + timedelta(minutes=30):
+        first += timedelta(days=1)
+    if after_utc:
+        last = after_utc.replace(tzinfo=UTC).astimezone(TZ)
+        nxt = (last + timedelta(days=every)).replace(hour=hh, minute=mm, second=0, microsecond=0)
+        first = max(first, nxt)
+    return [(first + timedelta(days=every * i)).astimezone(UTC).replace(tzinfo=None) for i in range(n)]
+
+
+def auto_schedule(job_id):
+    """Автопубликация: готовые клипы сами встают в контент-план клиента (лучшие — первыми)."""
+    with Session() as s:
+        job = s.get(Job, job_id)
+        user = s.get(User, job.user_id)
+        acc = s.scalars(select(InstagramAccount).where(InstagramAccount.user_id == user.id)).first()
+        if not acc:
+            return 0
+        cfg = (user.brand or {}).get("autopost") or {}
+        every = max(1, min(14, int(cfg.get("every") or 1)))
+        min_score = int(cfg.get("min_score") or 0)
+        last = s.scalars(select(Post.scheduled_at).where(Post.user_id == user.id, Post.status == "scheduled")
+                         .order_by(Post.scheduled_at.desc()).limit(1)).first()
+        busy = {p.clip_id for p in s.scalars(select(Post).where(Post.user_id == user.id)).all()}
+        clips = [c for c in sorted(job.clips, key=lambda c: -c.score) if c.id not in busy and c.score >= min_score]
+        for c, when in zip(clips, next_slots(len(clips), cfg.get("time"), every, last)):
+            s.add(Post(user_id=user.id, clip_id=c.id, caption=c.full_caption[:2200], scheduled_at=when))
+        s.commit()
+        return len(clips)
 
 
 def cleanup_sources():

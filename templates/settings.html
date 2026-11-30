@@ -10,6 +10,17 @@
     {% if ig %}
       <p>{{ t('ig_connected', u=ig.username) }}</p>
       <form method="post" action="{{ url_for('ig_disconnect') }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn ghost small">{{ t('ig_disconnect') }}</button></form>
+      {% set ap = bk.get('autopost') or {} %}
+      <form method="post" action="{{ url_for('settings_autopost') }}" id="autopost" style="margin-top:22px;border-top:1px solid var(--line);padding-top:18px">
+        <input type="hidden" name="csrf" value="{{ csrf }}">
+        <label class="switch"><input type="checkbox" name="on" value="1" {{ 'checked' if ap.get('on') }}><span class="sw" aria-hidden="true"></span><span><b>{{ t('autopost') }}</b><span class="hint">{{ t('autopost_d') }}</span></span></label>
+        <div class="grid3" style="margin-top:12px">
+          <div class="field"><label for="ap-time">{{ t('post_time') }}</label><input id="ap-time" type="time" name="time" value="{{ ap.get('time') or '19:00' }}"></div>
+          <div class="field"><label for="ap-every">{{ t('every_days') }}</label><select id="ap-every" name="every">{% for n in [1,2,3,7] %}<option value="{{ n }}" {{ 'selected' if n == (ap.get('every') or 1) }}>{{ t('every_' ~ n) }}</option>{% endfor %}</select></div>
+          <div class="field"><label for="ap-min">{{ t('autopost_min') }}</label><select id="ap-min" name="min_score">{% for n in [0,60,70,80] %}<option value="{{ n }}" {{ 'selected' if n == (ap.get('min_score') or 0) }}>{{ t('autopost_all') if n == 0 else n ~ '+' }}</option>{% endfor %}</select></div>
+        </div>
+        <button class="btn small">{{ t('save') }}</button>
+      </form>
     {% elif ig_ready %}
       <p class="muted">{{ t('ig_need_business') }}</p>
       <a class="btn" href="{{ url_for('ig_connect') }}">{{ t('ig_connect') }}</a>

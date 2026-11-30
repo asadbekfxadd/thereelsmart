@@ -112,6 +112,10 @@
         {{ switch('brand', t('opt_brand'), t('opt_brand_d') if d.has_logo else t('opt_brand_none'), d.has_logo) }}
         {{ switch('music', t('opt_music'), t('opt_music_d') if d.has_music else t('opt_music_none'), False) }}
       </div>
+      <div class="switches" style="margin-top:10px">
+        {% if d.ig %}{{ switch('autopost', t('autopost'), t('autopost_new_d'), d.autopost) }}
+        {% else %}<p class="hint"><a href="{{ url_for('settings') }}">{{ t('autopost_need_ig') }}</a></p>{% endif %}
+      </div>
       <p class="hint" style="margin-top:14px"><a href="{{ url_for('settings') }}#brand">{{ t('brand_setup') }}</a></p>
     </div>
 

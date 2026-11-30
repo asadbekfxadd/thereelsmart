@@ -715,6 +715,34 @@ check(get(f"/clips/{BCLIP}/edit").status_code == 200, "редактор откр
 r = client.post(f"/clips/{BCLIP}/edit", json={"start": 1, "end": 20}, headers={"X-CSRF": csrf()})
 check(r.status_code == 400, "без исходника перемонтаж недоступен")
 
+# ---- автопубликация ----
+from datetime import datetime as _dt  # noqa: E402
+now = _dt(2026, 12, 1, 10, 0)  # 15:00 по Ташкенту
+sl = worker.next_slots(3, "19:00", 2, None, now_utc=now)
+check(sl[0] == _dt(2026, 12, 1, 14, 0) and sl[2] == _dt(2026, 12, 5, 14, 0), f"слоты автопостинга {sl}")
+sl = worker.next_slots(1, "19:00", 1, _dt(2026, 12, 10, 14, 0), now_utc=now)
+check(sl[0] == _dt(2026, 12, 11, 14, 0), "автопостинг продолжает контент-план после последнего поста")
+postf("/settings/autopost", {"on": "1", "time": "20:30", "every": "1", "min_score": "0"})
+with models.Session() as s:
+    check(s.get(models.User, UID).brand["autopost"] == {"on": True, "time": "20:30", "every": 1, "min_score": 0},
+          "настройки автопостинга сохранены")
+check('name="autopost" value="1" checked' in get("/new").get_data(as_text=True), "автопостинг включён в форме")
+r = postf("/jobs", {"source_type": "drive", "drive_url": "https://drive.google.com/file/d/1AutoPostTest1/view",
+                    "clips_wanted": "2", "autopost": "1"}, headers={"Accept": "application/json"})
+AJ = int(r.get_json()["redirect"].rsplit("/", 1)[1])
+TG.clear()
+run_worker()
+with models.Session() as s:
+    j = s.get(models.Job, AJ)
+    ids = [c.id for c in j.clips]
+    ps = s.scalars(models.select(models.Post).where(models.Post.clip_id.in_(ids))).all()
+    check(j.status == "done" and len(ps) == len(ids) and all(p.status == "scheduled" for p in ps),
+          f"клипы сами встали в план ({len(ps)}/{len(ids)})")
+    times = sorted(p.scheduled_at for p in ps)
+    check(all(t.hour == 15 and t.minute == 30 for t in times) and len({t.date() for t in times}) == len(times),
+          f"по одному в день в 20:30 Ташкента {times}")
+check(any("📅" in d.get("text", "") for m, d, _ in TG), "в Telegram пришло «запланировано»")
+
 # ---- миграция: недостающая колонка добавляется сама ----
 with models.engine.begin() as conn:
     conn.execute(models.text("ALTER TABLE clips DROP COLUMN keywords"))

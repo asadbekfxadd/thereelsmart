@@ -15,6 +15,7 @@
 
   <h2>Подключения</h2>
   <dl class="kv" style="margin-bottom:34px">{% for name, ok in integrations.items() %}<dt>{{ name }}</dt><dd><span class="status {{ 'done' if ok else 'failed' }}">{{ 'подключено' if ok else 'нет' }}</span></dd>{% endfor %}</dl>
+  <p style="margin:-20px 0 34px"><a class="btn ghost small" href="{{ url_for('admin_check') }}">Проверить ключи AI вживую</a></p>
 
   {% if review %}
   <h2>Ждут подтверждения оплаты</h2>

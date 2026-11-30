@@ -1,0 +1,10 @@
+{% extends "base.html" %}
+{% block title %}Проверка ключей — {{ brand }}{% endblock %}
+{% block content %}
+<section class="page"><div class="wrap" style="max-width:820px">
+  <div class="page-head"><h1>Проверка ключей AI</h1><a class="btn ghost small" href="{{ url_for('admin') }}">← Админка</a></div>
+  {% for name, (ok, msg) in res.items() %}
+  <div class="panel" style="margin-bottom:14px"><h3>{{ name }} <span class="status {{ 'done' if ok else 'failed' }}">{{ 'работает' if ok else 'ошибка' }}</span></h3><p class="small" style="word-break:break-word">{{ msg }}</p></div>
+  {% endfor %}
+</div></section>
+{% endblock %}

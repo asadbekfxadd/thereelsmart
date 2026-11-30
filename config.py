@@ -9,6 +9,10 @@ load_dotenv()
 
 def env(name, default=None):
     v = os.getenv(name)
+    if v is not None:  # частая ошибка при вставке ключа: пробелы, кавычки, «Bearer »
+        v = v.strip().strip('"').strip("'").strip()
+        if v.lower().startswith("bearer "):
+            v = v[7:].strip()
     return v if v not in (None, "") else default
 
 

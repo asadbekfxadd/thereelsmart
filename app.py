@@ -291,7 +291,9 @@ def new_job():
     b = g.user.brand or {}
     defaults = {"style": b.get("style") or "karaoke", "aspect": b.get("aspect") or "9:16",
                 "layout": b.get("layout") or "face", "has_logo": bool(b.get("logo_key") or b.get("handle")),
-                "has_music": bool(b.get("music_key"))}
+                "has_music": bool(b.get("music_key")),
+                "autopost": bool((b.get("autopost") or {}).get("on")) and bool(g.user.instagram),
+                "ig": bool(g.user.instagram)}
     return render_template("new.html", d=defaults)
 
 
@@ -338,6 +340,7 @@ def create_job():
     pick = lambda name, allowed, default: f.get(name) if f.get(name) in allowed else default  # noqa: E731
     options = {k: f.get(k) in ("1", "on", "true") for k in OPTION_FLAGS}
     options["hook"] = pick("hook", ("full", "intro", "off"), "full")
+    options["autopost"] = f.get("autopost") in ("1", "on", "true") and bool(g.user.instagram)
     ra, rb = parse_time(f.get("range_start")), parse_time(f.get("range_end"))
     if rb and rb - ra >= 20:
         options["range_start"], options["range_end"] = ra, rb
@@ -716,6 +719,22 @@ def settings_brand():
     return redirect(url_for("settings") + "#brand")
 
 
+@app.post("/settings/autopost")
+@login_required
+def settings_autopost():
+    f = request.form
+    brand = dict(g.user.brand or {})
+    tm = f.get("time") or "19:00"
+    brand["autopost"] = {"on": f.get("on") == "1",
+                         "time": tm if re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", tm) else "19:00",
+                         "every": max(1, min(14, int(f.get("every") or 1))),
+                         "min_score": max(0, min(99, int(f.get("min_score") or 0)))}
+    g.user.brand = brand
+    g.db.commit()
+    flash(t("saved"), "ok")
+    return redirect(url_for("settings") + "#autopost")
+
+
 @app.get("/telegram/connect")
 @login_required
 def tg_connect():
@@ -948,6 +967,46 @@ def admin():
     integrations["Telegram-уведомления"] = notify.enabled()
     return render_template("admin.html", s=stats(g.db), users=users, jobs=jobs, orders=orders, queue=queue, q=q,
                            integrations=integrations, review=review)
+
+
+@app.get("/admin/check")
+@login_required
+@admin_required
+def admin_check():
+    """Живая проверка ключей: реально стучимся в Groq/OpenAI и Claude и показываем ответ."""
+    import requests
+    res = {}
+    key = config.TRANSCRIBE_API_KEY
+    if not key:
+        res["Распознавание речи"] = (False, "Ключ не задан. Добавь GROQ_API_KEY в переменные сервисов web и worker.")
+    else:
+        try:
+            r = requests.get(f"{config.TRANSCRIBE_BASE_URL}/models", headers={"Authorization": f"Bearer {key}"},
+                             timeout=20)
+            if r.ok:
+                ids = [m.get("id", "") for m in r.json().get("data", [])]
+                ok = config.TRANSCRIBE_MODEL in ids
+                res["Распознавание речи"] = (ok, f"Ключ работает ({config.TRANSCRIBE_BASE_URL}). Модель "
+                                             f"{config.TRANSCRIBE_MODEL}: {'есть' if ok else 'не найдена'}. "
+                                             f"Whisper-модели: {', '.join(i for i in ids if 'whisper' in i) or 'нет'}")
+            else:
+                res["Распознавание речи"] = (False, f"HTTP {r.status_code}: {r.text[:300]} "
+                                             f"(ключ начинается на {key[:4]}…, длина {len(key)})")
+        except requests.RequestException as e:
+            res["Распознавание речи"] = (False, f"Нет связи с {config.TRANSCRIBE_BASE_URL}: {e}")
+    if not config.ANTHROPIC_API_KEY:
+        res["Claude"] = (False, "Ключ ANTHROPIC_API_KEY не задан")
+    else:
+        try:
+            r = requests.post("https://api.anthropic.com/v1/messages", timeout=30, headers={
+                "x-api-key": config.ANTHROPIC_API_KEY, "anthropic-version": "2023-06-01",
+                "content-type": "application/json"},
+                json={"model": config.AI_MODEL, "max_tokens": 5, "messages": [{"role": "user", "content": "ok"}]})
+            res["Claude"] = (r.ok, f"Модель {config.AI_MODEL}: " + ("работает" if r.ok else
+                                                                   f"HTTP {r.status_code}: {r.text[:300]}"))
+        except requests.RequestException as e:
+            res["Claude"] = (False, f"Нет связи: {e}")
+    return render_template("admin_check.html", res=res)
 
 
 @app.post("/admin/orders/<int:order_id>")

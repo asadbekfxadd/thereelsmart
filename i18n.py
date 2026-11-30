@@ -466,6 +466,15 @@ T = {
     "tg_job_failed": {"uz": "⚠️ Videoni qayta ishlab bo'lmadi: {err}\nDaqiqalar qaytarildi.\n{url}",
                       "ru": "⚠️ Не удалось обработать видео: {err}\nМинуты возвращены.\n{url}"},
     "tg_post_published": {"uz": "✅ Reels joylandi: {url}", "ru": "✅ Reels опубликован: {url}"},
+    "autopost": {"uz": "Avtojoylash Instagram'ga", "ru": "Автопубликация в Instagram"},
+    "autopost_d": {"uz": "Kliplar tayyor bo'lishi bilan o'zi kontent-rejaga tushadi va belgilangan vaqtda chiqadi",
+                   "ru": "Готовые клипы сами встают в контент-план и выходят в выбранное время"},
+    "autopost_new_d": {"uz": "Tayyor kliplar jadval bo'yicha o'zi joylanadi (sozlamalardagi vaqt)",
+                       "ru": "Готовые клипы сами выйдут по расписанию из настроек"},
+    "autopost_need_ig": {"uz": "Avtojoylash uchun Instagram'ni ulang →", "ru": "Подключите Instagram для автопубликации →"},
+    "autopost_min": {"uz": "Minimal viral ball", "ru": "Минимальный балл"},
+    "autopost_all": {"uz": "Hammasi", "ru": "Все клипы"},
+    "tg_autoposted": {"uz": "📅 {n} ta klip avtomatik rejalashtirildi: {url}", "ru": "📅 Автоматически запланировано клипов: {n}\n{url}"},
     "tg_post_failed": {"uz": "❌ Reels joylanmadi: {err}", "ru": "❌ Reels не опубликован: {err}"},
 }
 
